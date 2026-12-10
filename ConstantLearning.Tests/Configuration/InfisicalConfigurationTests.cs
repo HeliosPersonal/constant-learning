@@ -120,4 +120,56 @@ public sealed class InfisicalConfigurationTests
         Assert.DoesNotContain("confidential-response", error.ToString());
         Assert.Null(error.InnerException);
     }
+
+    private static InvalidOperationException? Run(Func<int, Exception?> failureForAttempt, out int attempts,
+        List<TimeSpan>? sleeps = null)
+    {
+        var calls = 0;
+        var config = Configuration();
+        InvalidOperationException? result = null;
+        try
+        {
+            InfisicalConfigurationExtensions.ConfigureSecrets(config, "Production", (_, _, _, _, _, _) =>
+            {
+                if (failureForAttempt(++calls) is { } failure) throw failure;
+                return Secrets();
+            }, sleep: delay => sleeps?.Add(delay), report: _ => { });
+        }
+        catch (InvalidOperationException error)
+        {
+            result = error;
+        }
+        attempts = calls;
+        return result;
+    }
+
+    [Fact]
+    public void TransientNetworkFailureIsRetriedWithBackoffUntilSuccess()
+    {
+        var sleeps = new List<TimeSpan>();
+        var error = Run(n => n < 3 ? new Exception("x", new System.Net.Sockets.SocketException()) : null,
+            out var attempts, sleeps);
+        Assert.Null(error);
+        Assert.Equal(3, attempts);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)], sleeps);
+    }
+
+    [Fact]
+    public void PersistentTransientFailureStopsAfterFourAttempts()
+    {
+        var error = Run(_ => new HttpRequestException("Unexpected response: BadGateway detail"), out var attempts);
+        Assert.Equal(4, attempts);
+        Assert.Contains("HTTP 502", error!.Message);
+    }
+
+    [Theory]
+    [InlineData("Unauthorized")]
+    [InlineData("Forbidden")]
+    [InlineData("NotFound")]
+    public void ConfigurationErrorsAreNotRetried(string status)
+    {
+        var error = Run(_ => new HttpRequestException($"Unexpected response: {status} detail"), out var attempts);
+        Assert.Equal(1, attempts);
+        Assert.NotNull(error);
+    }
 }

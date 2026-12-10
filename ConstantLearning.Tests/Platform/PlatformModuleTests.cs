@@ -30,6 +30,19 @@ public class PlatformModuleTests
     }
 
     [Fact]
+    public void AddPlatform_UsesTransactionAwareRetryingExecutionStrategy()
+    {
+        using var provider = CreateProvider();
+        using var scope = provider.CreateScope();
+        using var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var strategy = context.Database.CreateExecutionStrategy();
+
+        strategy.Should().BeOfType<ConstantLearning.Platform.Resilience.TransactionAwareRetryingExecutionStrategy>();
+        strategy.RetriesOnFailure.Should().BeTrue();
+    }
+
+    [Fact]
     public void RuntimeAndDesignTimeModels_PreserveLegacySchema()
     {
         using var provider = CreateProvider();

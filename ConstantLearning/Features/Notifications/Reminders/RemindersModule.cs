@@ -1,6 +1,7 @@
 using ConstantLearning.Features.Identity.Settings;
 using ConstantLearning.Features.Notifications.Dispatch;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using ConstantLearning.Platform.Resilience;
 using Quartz;
 
 namespace ConstantLearning.Features.Notifications.Reminders;
@@ -24,7 +25,7 @@ public static class RemindersModule
 }
 
 [DisallowConcurrentExecution]
-public sealed class ReminderPlannerJob(ReminderPlanner planner) : IJob
+public sealed class ReminderPlannerJob(ReminderPlanner planner, ILogger<ReminderPlannerJob> logger) : IJob
 {
-    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken) => await planner.TickAsync(cancellationToken);
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken) => await TransientJobGuard.RunAsync(logger, "ReminderPlanner", planner.TickAsync, cancellationToken);
 }
