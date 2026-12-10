@@ -11,9 +11,14 @@ public static class InfisicalConfigurationExtensions
         ConfigureSecrets(builder.Configuration, builder.Environment.EnvironmentName, LoadSecrets);
     }
 
+    private const int LoadAttempts = 4;
+
     internal static void ConfigureSecrets(IConfigurationManager configuration, string environment,
-        Func<string, string, string, string, string, string, IEnumerable<KeyValuePair<string, string?>>> load)
+        Func<string, string, string, string, string, string, IEnumerable<KeyValuePair<string, string?>>> load,
+        Action<TimeSpan>? sleep = null, Action<string>? report = null)
     {
+        sleep ??= Thread.Sleep;
+        report ??= message => Console.Error.WriteLine(message);
         string[] names = ["INFISICAL_CLIENT_ID", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID"];
         var credentials = names.Select(name => configuration[name]).ToArray();
         var required = configuration.GetValue<bool>("INFISICAL_REQUIRED");
@@ -30,9 +35,9 @@ public static class InfisicalConfigurationExtensions
         Dictionary<string, string?> secrets;
         try
         {
-            secrets = load(configuration["INFISICAL_SITE_URL"] ?? "https://eu.infisical.com",
-                    credentials[0]!, credentials[1]!, credentials[2]!, slug,
-                    configuration["INFISICAL_SECRET_PATH"] ?? "/app")
+            secrets = LoadWithRetry(() => load(configuration["INFISICAL_SITE_URL"] ?? "https://eu.infisical.com",
+                        credentials[0]!, credentials[1]!, credentials[2]!, slug,
+                        configuration["INFISICAL_SECRET_PATH"] ?? "/app"), sleep, report)
                 .ToDictionary(pair => pair.Key.Replace("__", ":"), pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception error)
@@ -55,6 +60,36 @@ public static class InfisicalConfigurationExtensions
                 throw new InvalidOperationException("Telegram URL у Infisical мають збігатися з PUBLIC_HOST деплою.");
         }
         configuration.AddInMemoryCollection(secrets);
+    }
+
+    // Infisical може бути недоступний на старті (мережа, DNS, 5xx): кілька спроб із наростаючою паузою (1, 2, 4 с)
+    // замість миттєвого падіння і CrashLoopBackOff. Помилки конфігурації (HTTP 4xx, крім 408/429) не повторюємо.
+    private static List<KeyValuePair<string, string?>> LoadWithRetry(
+        Func<IEnumerable<KeyValuePair<string, string?>>> load, Action<TimeSpan> sleep, Action<string> report)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return load().ToList();
+            }
+            catch (Exception error) when (attempt < LoadAttempts && IsTransientFailure(error))
+            {
+                var delay = TimeSpan.FromSeconds(1 << (attempt - 1));
+                report($"Infisical недоступний ({SafeFailure(error)}), спроба {attempt}/{LoadAttempts}, повтор через {delay.TotalSeconds:0} с");
+                sleep(delay);
+            }
+        }
+    }
+
+    internal static bool IsTransientFailure(Exception error)
+    {
+        if (HttpStatus(error) is { } status) return status is 408 or 429 or >= 500;
+        for (Exception? cause = error; cause is not null; cause = cause.InnerException)
+            if (cause is HttpRequestException or System.Net.Sockets.SocketException or IOException
+                or TimeoutException or TaskCanceledException)
+                return true;
+        return false;
     }
 
     private static IEnumerable<KeyValuePair<string, string?>> LoadSecrets(string host, string clientId,
@@ -91,16 +126,22 @@ public static class InfisicalConfigurationExtensions
         var stage = error.Data["InfisicalStage"] as string;
         if (stage is not ("Universal Auth" or "List secrets")) stage = "Configuration";
         // Дозволені лише відомі назви статусів, без повідомлення або тіла відповіді SDK.
+        if (HttpStatus(error) is { } code) return $"{stage}; HTTP {code}";
+        var root = error.GetBaseException();
+        return $"{stage}; {root.GetType().Name}";
+    }
+
+    private static int? HttpStatus(Exception error)
+    {
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
         {
             if (cause is HttpRequestException { StatusCode: { } code })
-                return $"{stage}; HTTP {(int)code}";
+                return (int)code;
             if (cause is HttpRequestException)
                 foreach (var status in Enum.GetValues<System.Net.HttpStatusCode>())
                     if (cause.Message.StartsWith($"Unexpected response: {status} ", StringComparison.Ordinal))
-                        return $"{stage}; HTTP {(int)status}";
+                        return (int)status;
         }
-        var root = error.GetBaseException();
-        return $"{stage}; {root.GetType().Name}";
+        return null;
     }
 }

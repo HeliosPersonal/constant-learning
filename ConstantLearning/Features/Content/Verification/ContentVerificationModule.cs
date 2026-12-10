@@ -1,3 +1,4 @@
+using ConstantLearning.Platform.Resilience;
 using Quartz;
 
 namespace ConstantLearning.Features.Content.Verification;
@@ -19,7 +20,7 @@ public static class ContentVerificationModule
 }
 
 [DisallowConcurrentExecution]
-public sealed class ContentVerificationJob(ContentVerificationWorker worker) : IJob
+public sealed class ContentVerificationJob(ContentVerificationWorker worker, ILogger<ContentVerificationJob> logger) : IJob
 {
-    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken) => await worker.TickAsync(cancellationToken);
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken) => await TransientJobGuard.RunAsync(logger, "ContentVerification", worker.TickAsync, cancellationToken);
 }
