@@ -8,6 +8,7 @@ using ConstantLearning.Features.Notifications.Dispatch;
 using ConstantLearning.HostedServices;
 using ConstantLearning.Platform;
 using ConstantLearning.Platform.Metrics;
+using ConstantLearning.Platform.Telemetry;
 using ConstantLearning.Platform.Telegram;
 using Quartz;
 
@@ -27,6 +28,7 @@ public static class Program
         builder.AddEnvVariablesAndConfigureSecrets();
 
         builder.Services.AddPlatform(builder.Configuration);
+        builder.Services.AddTelemetry(builder.Configuration);
         builder.Services.AddIdentity(builder.Configuration);
         builder.Services.AddLearning();
         builder.Services.AddContent();
