@@ -19,12 +19,8 @@ public static class Program
     public static void Main(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
-        // Часова мітка в UTC у кожному рядку консольного логу.
-        builder.Logging.AddSimpleConsole(console =>
-        {
-            console.TimestampFormat = "yyyy-MM-dd HH:mm:ss.fff ";
-            console.UseUtcTimestamp = true;
-        });
+        // Структурований JSON-лог у stdout за контрактом стандарту observability.
+        builder.Logging.AddContractJsonConsole();
         builder.AddEnvVariablesAndConfigureSecrets();
 
         builder.Services.AddPlatform(builder.Configuration);
