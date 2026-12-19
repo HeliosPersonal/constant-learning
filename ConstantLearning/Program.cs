@@ -70,7 +70,6 @@ public static class Program
         app.UseAuthorization();
 
         app.MapControllers();
-        app.MapLocalMetrics();
 
         // Невідомі API-маршрути не повинні повертати HTML оболонки.
         app.MapFallback("/api/{**path}", () => Results.NotFound());

@@ -4,7 +4,7 @@ namespace ConstantLearning.Features.Identity.ProgressReset;
 
 /// <summary>
 /// Пише підсумки скидань у лічильник <c>trainer_progress_reset_total</c> і тривалість у гістограму
-/// <c>trainer_progress_reset_duration_ms</c>.
+/// <c>trainer_progress_reset_duration_seconds</c>.
 /// </summary>
 internal sealed class TrainerProgressResetMetrics(TrainerMetrics metrics) : IProgressResetMetrics
 {
