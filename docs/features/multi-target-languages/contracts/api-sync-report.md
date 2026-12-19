@@ -99,7 +99,7 @@ T15 — перший споживач мовних ендпоінтів у SPA; 
 - **Версія reference-контракту:** `0.5.0` → `0.6.0` (з явним записом у CHANGELOG — за правилом «info.version bumps only with explicit CHANGELOG line»).
 - **Мовні шляхи (additive):** `GET /api/v1/languages` (`listTargetLanguages`), `GET`+`POST /api/v1/learners/me/languages` (`listLearnerLanguages`/`startLearnerLanguage`), `PUT /api/v1/learners/me/active-language` (`setActiveLanguage`) — скопійовано verbatim із фіча-контракту; тег `languages`.
 - **Схеми (8):** `TargetLanguageCode`, `TargetLanguage`, `TargetLanguageCatalog`, `LearnerLanguage`, `LearnerLanguages`, `StartLanguageRequest`, `SetActiveLanguageRequest`, `ActiveLanguage`.
-- **Телеметрія:** `ClientTiming.metric` enum `[today_ready_ms]` → `[today_ready_ms, language_switch_ms]` (окрема гістограма `trainer_language_switch_ms`, NFR ≤1500 ms). Бек: `TrainerMetrics.RecordLanguageSwitch` + маршрутизація в `ClientTimingController`.
+- **Телеметрія:** `ClientTiming.metric` enum `[today_ready_ms]` → `[today_ready_ms, language_switch_ms]` (окрема гістограма `trainer_language_switch_ms`, NFR ≤1500 ms; метрику перейменовано на `trainer_language_switch_seconds`, див. [observability](../../../observability.md)). Бек: `TrainerMetrics.RecordLanguageSwitch` + маршрутизація в `ClientTimingController`.
 - **Валідація:** backend `ContractAssert` у тестах валідує відповіді проти reference-контракту; телеметричний тест (`ReportClientTiming_RecordsLanguageSwitchMetricSeparately`) проходить після злиття.
 
 ## Integration merge into reference contract (T16, 2026-11-05)
