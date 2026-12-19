@@ -70,7 +70,7 @@ using (var scope = factory.Services.CreateScope())
     {
         var learner = new Learner { TelegramUserId = 920000000 + i, TimeZone = "UTC", TimeZoneConfirmed = true, DailyNewWordsLimit = 3, CanMessage = true, OnboardedAt = now, CreatedAt = now };
         db.Learners.Add(learner);
-        db.ReminderSchedules.Add(new ReminderSchedule { LearnerId = learner.Id, LocalTime = time, DaysOfWeek = 127, CreatedAt = now });
+        db.ReminderSchedules.Add(new ReminderSchedule { LearnerId = learner.Id, TargetLanguage = "pl", LocalTime = time, DaysOfWeek = 127, CreatedAt = now });
         db.LearnerWords.Add(new LearnerWord { LearnerId = learner.Id, EntryId = entries[0].Id, Status = "review", FirstShownDay = day.PlusDays(-10), DueOn = day, IntervalDays = 2, ModelState = "{\"forgetting_rate\":0.3}", SchedulerVersion = "memorize-v1", CreatedAt = now });
         if (i % 100 == 0) { await db.SaveChangesAsync(); db.ChangeTracker.Clear(); }
     }
