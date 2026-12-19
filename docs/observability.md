@@ -28,6 +28,8 @@
 | `trainer_extra_practice_start_ms` | `trainer_extra_practice_start_seconds` | гістограма |
 | `trainer_stats_query_ms` | `trainer_stats_query_seconds` | гістограма |
 
+Таблиця показує назви в Prometheus-формі (так їх пише знімок навантажувального стенда). У OpenObserve серії, що надходять через OTLP, зберігаються без суфікса одиниці: наприклад, `trainer_today_ready_bucket`, `trainer_today_ready_count`, `trainer_today_ready_sum`; одиниця `s` лежить у метаданих метрики. Запити в OpenObserve пишіть за назвами без `_seconds`.
+
 Старі назви збережено лише в історичних записах і артефактах минулих прогонів (`test-output`); їх не переписують.
 
 ## Resource-атрибути
