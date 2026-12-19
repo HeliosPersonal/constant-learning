@@ -23,19 +23,20 @@ public sealed class TrainerMetrics
     private readonly Histogram<double> _extraPracticeStart;
     private readonly Histogram<double> _statsQuery;
 
+    // Назви й описи інструментів — англійською: вони потрапляють у HELP/metadata (стандарт observability).
     public TrainerMetrics(IMeterFactory meterFactory)
     {
         var meter = meterFactory.Create(MeterName);
-        _todayReady = Timing(meter, "trainer.today.ready", "Час відкриття екрана Сьогодні в клієнті.");
-        _languageSwitch = Timing(meter, "trainer.language.switch", "Час перемикання активної мови в клієнті (NFR ≤1,5 с).");
-        _answer = Timing(meter, "trainer.answer.duration", "Час HTTP-запиту оцінки відповіді.");
-        _search = Timing(meter, "trainer.dictionary.search.duration", "Час HTTP-запиту пошуку в словнику.");
+        _todayReady = Timing(meter, "trainer.today.ready", "Time to open the Today screen in the client.");
+        _languageSwitch = Timing(meter, "trainer.language.switch", "Time to switch the active language in the client (NFR <= 1.5 s).");
+        _answer = Timing(meter, "trainer.answer.duration", "Duration of the answer evaluation HTTP request.");
+        _search = Timing(meter, "trainer.dictionary.search.duration", "Duration of the dictionary search HTTP request.");
         _progressReset = meter.CreateCounter<long>("trainer.progress.reset",
-            description: "Підсумки скидань прогресу learner (без персональних даних).");
-        _progressResetDuration = Timing(meter, "trainer.progress.reset.duration", "Тривалість скидання прогресу learner.");
-        _extraWordStart = Timing(meter, "trainer.extra.word.start", "Тривалість старту додаткового слова.");
-        _extraPracticeStart = Timing(meter, "trainer.extra.practice.start", "Тривалість старту додаткової практики.");
-        _statsQuery = Timing(meter, "trainer.stats.query", "Тривалість запиту статистики вивчених слів.");
+            description: "Outcomes of learner progress resets (no personal data).");
+        _progressResetDuration = Timing(meter, "trainer.progress.reset.duration", "Duration of a learner progress reset.");
+        _extraWordStart = Timing(meter, "trainer.extra.word.start", "Duration of starting an extra word.");
+        _extraPracticeStart = Timing(meter, "trainer.extra.practice.start", "Duration of starting an extra practice.");
+        _statsQuery = Timing(meter, "trainer.stats.query", "Duration of the learned words statistics query.");
     }
 
     public void RecordTodayReady(int milliseconds) => Record(_todayReady, TimeSpan.FromMilliseconds(milliseconds));
