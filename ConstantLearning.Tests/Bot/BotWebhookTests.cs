@@ -102,7 +102,7 @@ public sealed class BotWebhookTests
             await ContractAssert.ResponseAsync("receiveTelegramUpdate", response);
         }
         var logs = string.Join('\n', app.Logs.Entries);
-        Assert.Contains("Помилка обробки Telegram webhook", logs);
+        Assert.Contains("Failed to process Telegram webhook", logs);
         Assert.DoesNotContain("SECRET", logs);
         Assert.DoesNotContain(BotTestApplication.Secret, logs);
         Assert.DoesNotContain("Приватне ім'я", logs);

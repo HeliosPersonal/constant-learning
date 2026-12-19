@@ -78,7 +78,7 @@ public sealed class PolishMorphologyImporter(AppDbContext db, ContentPublication
             }
             await projection.RebuildInTransactionAsync(onlyMissing: false, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            logger.LogInformation("Імпортовано польську морфологію {Source}: {Forms} рядків", source, count);
+            logger.LogInformation("Imported Polish morphology {Source}: {Forms} rows", source, count);
             return new(source, count, true);
         }
         catch

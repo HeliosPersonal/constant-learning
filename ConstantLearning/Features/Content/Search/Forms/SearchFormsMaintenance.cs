@@ -29,10 +29,10 @@ public sealed class SearchFormsMaintenance(AppDbContext db, ContentPublicationSe
         else if (configuration["Morphology:PolishLexiconPath"] is not null)
             throw new FileNotFoundException("Налаштований польський лексикон не знайдено.", path);
         else
-            logger.LogWarning("Польського лексикону немає: пошук міститиме лише леми, відповіді та записані переклади.");
+            logger.LogWarning("Polish lexicon is missing: search will only include lemmas, answers and recorded translations.");
         var rebuilt = await RebuildAsync(onlyMissing: true, cancellationToken);
         var missing = await GetMissingPolishMorphologyAsync(cancellationToken);
-        logger.LogInformation("Пошукові форми: відновлено {RebuiltEntries} записів; {MissingMorphology} опублікованих лем без польської морфології",
+        logger.LogInformation("Search forms: rebuilt {RebuiltEntries} entries; {MissingMorphology} published lemmas without Polish morphology",
             rebuilt, missing.Count);
     }
 

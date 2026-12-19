@@ -23,7 +23,7 @@ public class DatabaseInitializationService(
 
         try
         {
-            logger.LogInformation("Виконуємо міграції бази даних");
+            logger.LogInformation("Applying database migrations");
             await context.Database.MigrateAsync(cancellationToken);
 
             await importService.ImportPackagedAsync(cancellationToken);
@@ -31,11 +31,11 @@ public class DatabaseInitializationService(
             // Незмінні версії готові до перших одночасних відкриттів тренера.
             await scope.ServiceProvider.GetRequiredService<IPublishedCourseReader>().ReadAsync(cancellationToken);
 
-            logger.LogInformation("Ініціалізацію бази даних завершено");
+            logger.LogInformation("Database initialization completed");
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Помилка ініціалізації бази даних");
+            logger.LogError(ex, "Database initialization failed");
             throw;
         }
 
@@ -52,22 +52,22 @@ public class DatabaseInitializationService(
             using var scope = serviceProvider.CreateScope();
             var importer = scope.ServiceProvider.GetRequiredService<ReferenceSnapshotImporter>();
             var references = await importer.ImportPackagedAsync(cancellationToken);
-            logger.LogInformation("Довідкові знімки: імпортовано {Imported}, без змін {Unchanged}, потребують редактора {ManualRecords}",
+            logger.LogInformation("Reference snapshots: imported {Imported}, unchanged {Unchanged}, need editor review {ManualRecords}",
                 references.Imported, references.Unchanged, references.ManualRecords);
             var configuredReferences = await importer
                 .ImportConfiguredDumpAsync(scope.ServiceProvider.GetRequiredService<IConfiguration>(), cancellationToken);
-            logger.LogInformation("Локальний дамп: імпортовано {Imported}, без змін {Unchanged}, потребують редактора {ManualRecords}",
+            logger.LogInformation("Local dump: imported {Imported}, unchanged {Unchanged}, need editor review {ManualRecords}",
                 configuredReferences.Imported, configuredReferences.Unchanged, configuredReferences.ManualRecords);
             foreach (var issue in references.Issues.Concat(configuredReferences.Issues))
-                logger.LogWarning("Довідковий запис потребує редактора: {Lemma}, причина {Reason}", issue.Lemma, issue.Reason);
+                logger.LogWarning("Reference record needs editor review: {Lemma}, reason {Reason}", issue.Lemma, issue.Reason);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            logger.LogInformation("Імпорт довідкових знімків перервано зупинкою застосунку");
+            logger.LogInformation("Reference snapshot import interrupted by application shutdown");
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Помилка імпорту довідкових знімків");
+            logger.LogError(ex, "Reference snapshot import failed");
         }
     }
 

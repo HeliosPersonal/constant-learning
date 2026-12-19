@@ -17,7 +17,7 @@ public static class TransientJobGuard
                                       && TransientDatabaseErrors.IsTransient(error))
         {
             logger.LogWarning(
-                "Джоб {JobName}: БД тимчасово недоступна ({FailureType}), повтор на наступному тригері",
+                "Job {JobName}: database temporarily unavailable ({FailureType}), retrying on the next trigger",
                 jobName, error.GetBaseException().GetType().Name);
         }
     }

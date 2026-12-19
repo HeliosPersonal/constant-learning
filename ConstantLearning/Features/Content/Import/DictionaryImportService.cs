@@ -125,14 +125,14 @@ public sealed class DictionaryImportService(AppDbContext db, DictionaryImportRea
                 {
                     targetLanguage.IsEnabled = true;
                     await db.SaveChangesAsync(cancellationToken);
-                    logger.LogInformation("Мову {Language} увімкнено: є опублікований схвалений контент", dataset.Language);
+                    logger.LogInformation("Language {Language} enabled: has published approved content", dataset.Language);
                 }
             }
             await transaction.CommitAsync(cancellationToken);
             var result = new DictionaryImportResult(entriesCreated, versionsCreated, rows.Count - versionsCreated,
                 changes.Count(change => change.ToVersionId is not null),
                 changes.Count(change => change.ExpectedPublishedVersionId is not null && change.ToVersionId is null));
-            logger.LogInformation("Імпорт словника завершено: {EntriesCreated} записів, {VersionsCreated} версій, {Unchanged} без змін, {Published} публікацій, {Unpublished} знять публікації",
+            logger.LogInformation("Dictionary import completed: {EntriesCreated} entries, {VersionsCreated} versions, {Unchanged} unchanged, {Published} published, {Unpublished} unpublished",
                 result.EntriesCreated, result.VersionsCreated, result.Unchanged, result.Published, result.Unpublished);
             return result;
         }

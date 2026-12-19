@@ -13,7 +13,7 @@ public class WebhookConfigurationService(ITelegramClient telegram, IOptions<Tele
         var options = telegramOptions.Value;
         if (string.IsNullOrWhiteSpace(options.WebhookUrl))
         {
-            logger.LogWarning("Telegram:WebhookUrl не налаштовано; реєстрацію webhook пропущено.");
+            logger.LogWarning("Telegram:WebhookUrl is not configured; skipping webhook registration.");
             return;
         }
 
@@ -42,7 +42,7 @@ public class WebhookConfigurationService(ITelegramClient telegram, IOptions<Tele
         }
 
         await telegram.ConfigureWebhookAsync(webhookUrl, secret, [UpdateType.Message, UpdateType.MyChatMember], cancellationToken);
-        logger.LogInformation("Telegram webhook налаштовано.");
+        logger.LogInformation("Telegram webhook configured.");
     }
 
     // Спільний webhook зберігається під час зупинки або rolling deploy.

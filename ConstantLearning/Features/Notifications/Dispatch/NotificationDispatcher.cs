@@ -199,7 +199,7 @@ public sealed class NotificationDispatcher(
     }
 
     private void LogTransition(NotificationDispatch dispatch) =>
-        logger.LogInformation("Відправлення {DispatchId}: {Kind}, {Status}, спроб {Attempts}, причина {Reason}",
+        logger.LogInformation("Dispatch {DispatchId}: {Kind}, {Status}, attempts {Attempts}, reason {Reason}",
             dispatch.Id, dispatch.Kind, dispatch.Status, dispatch.Attempts, dispatch.Reason);
 
     private sealed record Claim(NotificationDispatch Dispatch, NotificationMessage? Message);
