@@ -1,3 +1,4 @@
+using System.Reflection;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -12,19 +13,20 @@ namespace ConstantLearning.Platform.Telemetry;
 public static class TelemetryModule
 {
     private const string EndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
-    private const string DefaultServiceName = "constant-learning";
 
-    public static IServiceCollection AddTelemetry(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddTelemetry(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         if (string.IsNullOrWhiteSpace(configuration[EndpointKey]))
         {
             return services;
         }
 
-        var serviceName = configuration["OTEL_SERVICE_NAME"] is { Length: > 0 } name ? name : DefaultServiceName;
+        var version = typeof(TelemetryModule).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
+        var attributes = ResourceAttributes.Build(configuration, environment.EnvironmentName, version);
 
         services.AddOpenTelemetry()
-            .ConfigureResource(resource => resource.AddService(serviceName))
+            .ConfigureResource(resource => resource.AddAttributes(attributes.Select(a => new KeyValuePair<string, object>(a.Key, a.Value))))
             .WithTracing(tracing => tracing
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()

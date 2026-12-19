@@ -28,7 +28,7 @@ public static class Program
         builder.AddEnvVariablesAndConfigureSecrets();
 
         builder.Services.AddPlatform(builder.Configuration);
-        builder.Services.AddTelemetry(builder.Configuration);
+        builder.Services.AddTelemetry(builder.Configuration, builder.Environment);
         builder.Services.AddIdentity(builder.Configuration);
         builder.Services.AddLearning();
         builder.Services.AddContent();
