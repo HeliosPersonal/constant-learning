@@ -1,4 +1,5 @@
 using System.Reflection;
+using ConstantLearning.Platform.Metrics;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -35,6 +36,7 @@ public static class TelemetryModule
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
+                .AddMeter(TrainerMetrics.MeterName)
                 .AddOtlpExporter());
 
         return services;
