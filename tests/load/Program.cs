@@ -70,7 +70,7 @@ using (var scope = factory.Services.CreateScope())
     {
         var learner = new Learner { TelegramUserId = 920000000 + i, TimeZone = "UTC", TimeZoneConfirmed = true, DailyNewWordsLimit = 3, CanMessage = true, OnboardedAt = now, CreatedAt = now };
         db.Learners.Add(learner);
-        db.ReminderSchedules.Add(new ReminderSchedule { LearnerId = learner.Id, LocalTime = time, DaysOfWeek = 127, CreatedAt = now });
+        db.ReminderSchedules.Add(new ReminderSchedule { LearnerId = learner.Id, TargetLanguage = "pl", LocalTime = time, DaysOfWeek = 127, CreatedAt = now });
         db.LearnerWords.Add(new LearnerWord { LearnerId = learner.Id, EntryId = entries[0].Id, Status = "review", FirstShownDay = day.PlusDays(-10), DueOn = day, IntervalDays = 2, ModelState = "{\"forgetting_rate\":0.3}", SchedulerVersion = "memorize-v1", CreatedAt = now });
         if (i % 100 == 0) { await db.SaveChangesAsync(); db.ChangeTracker.Clear(); }
     }
@@ -170,11 +170,12 @@ using (var scope = factory.Services.CreateScope())
 var scheduler = await factory.Services.GetRequiredService<ISchedulerFactory>().GetScheduler();
 foreach (var name in new[] { "RepetitionJob", "NewWordsJob", "ContentVerification", "SummaryPlanner" }) await scheduler.DeleteJob(new JobKey(name));
 await scheduler.Start();
-var metrics = factory.Services.GetRequiredService<TrainerMetrics>();
+// Знімок метрик через MeterListener замість видаленого ручного експортера.
+using var snapshot = new MetricsSnapshot();
 Console.WriteLine("LOAD_READY http://0.0.0.0:8888");
 while (true)
 {
-    await File.WriteAllTextAsync("/results/metrics-latest.prom", metrics.ExportPrometheus());
+    await File.WriteAllTextAsync("/results/metrics-latest.prom", snapshot.Render());
     await Task.Delay(TimeSpan.FromSeconds(5));
 }
 

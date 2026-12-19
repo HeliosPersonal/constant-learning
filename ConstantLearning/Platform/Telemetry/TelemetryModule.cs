@@ -1,3 +1,5 @@
+using System.Reflection;
+using ConstantLearning.Platform.Metrics;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -12,19 +14,22 @@ namespace ConstantLearning.Platform.Telemetry;
 public static class TelemetryModule
 {
     private const string EndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
-    private const string DefaultServiceName = "constant-learning";
 
-    public static IServiceCollection AddTelemetry(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddTelemetry(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
-        if (string.IsNullOrWhiteSpace(configuration[EndpointKey]))
+        // Експорт вимкнено без endpoint або з OTEL_SDK_DISABLED=true (стандарт observability).
+        if (string.IsNullOrWhiteSpace(configuration[EndpointKey])
+            || string.Equals(configuration["OTEL_SDK_DISABLED"]?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
         {
             return services;
         }
 
-        var serviceName = configuration["OTEL_SERVICE_NAME"] is { Length: > 0 } name ? name : DefaultServiceName;
+        var version = typeof(TelemetryModule).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
+        var attributes = ResourceAttributes.Build(configuration, environment.EnvironmentName, version);
 
         services.AddOpenTelemetry()
-            .ConfigureResource(resource => resource.AddService(serviceName))
+            .ConfigureResource(resource => resource.AddAttributes(attributes.Select(a => new KeyValuePair<string, object>(a.Key, a.Value))))
             .WithTracing(tracing => tracing
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
@@ -33,6 +38,7 @@ public static class TelemetryModule
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
+                .AddMeter(TrainerMetrics.MeterName)
                 .AddOtlpExporter());
 
         return services;

@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -21,6 +22,7 @@ namespace ConstantLearning.Tests.Platform.Metrics;
 internal sealed class MetricsTestApplication(WebApplication app, HttpClient client) : IAsyncDisposable
 {
     public HttpClient Client { get; } = client;
+    public IMeterFactory MeterFactory => app.Services.GetRequiredService<IMeterFactory>();
     public TrainerMetrics Metrics => app.Services.GetRequiredService<TrainerMetrics>();
 
     public static async Task<MetricsTestApplication> StartAsync(string environment = "Development", string address = "127.0.0.1")
@@ -48,7 +50,6 @@ internal sealed class MetricsTestApplication(WebApplication app, HttpClient clie
         application.UseAuthentication();
         application.UseAuthorization();
         application.MapControllers();
-        application.MapLocalMetrics();
         application.MapPost("/api/v1/sessions/{sessionId:guid}/items/{itemId:guid}/answer", () => Results.NoContent()).AllowAnonymous();
         application.MapGet("/api/v1/dictionary/search", (HttpContext context) =>
             context.Request.Query.ContainsKey("fail") ? Results.StatusCode(500) : Results.Ok()).AllowAnonymous();

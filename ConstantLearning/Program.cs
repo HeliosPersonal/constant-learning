@@ -19,16 +19,12 @@ public static class Program
     public static void Main(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
-        // Часова мітка в UTC у кожному рядку консольного логу.
-        builder.Logging.AddSimpleConsole(console =>
-        {
-            console.TimestampFormat = "yyyy-MM-dd HH:mm:ss.fff ";
-            console.UseUtcTimestamp = true;
-        });
+        // Структурований JSON-лог у stdout за контрактом стандарту observability.
+        builder.Logging.AddContractJsonConsole();
         builder.AddEnvVariablesAndConfigureSecrets();
 
         builder.Services.AddPlatform(builder.Configuration);
-        builder.Services.AddTelemetry(builder.Configuration);
+        builder.Services.AddTelemetry(builder.Configuration, builder.Environment);
         builder.Services.AddIdentity(builder.Configuration);
         builder.Services.AddLearning();
         builder.Services.AddContent();
@@ -70,7 +66,6 @@ public static class Program
         app.UseAuthorization();
 
         app.MapControllers();
-        app.MapLocalMetrics();
 
         // Невідомі API-маршрути не повинні повертати HTML оболонки.
         app.MapFallback("/api/{**path}", () => Results.NotFound());
