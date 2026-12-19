@@ -24,7 +24,7 @@ public static class InfisicalConfigurationExtensions
         var required = configuration.GetValue<bool>("INFISICAL_REQUIRED");
         if (credentials.All(string.IsNullOrWhiteSpace) && !required) return;
         if (credentials.Any(string.IsNullOrWhiteSpace))
-            throw new InvalidOperationException("Потрібні INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET і INFISICAL_PROJECT_ID.");
+            throw new InvalidOperationException("INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET and INFISICAL_PROJECT_ID are required.");
 
         var slug = configuration["INFISICAL_ENVIRONMENT"] ?? environment switch
         {
@@ -43,7 +43,7 @@ public static class InfisicalConfigurationExtensions
         catch (Exception error)
         {
             // SDK може додати credentials або відповідь сервера до винятку.
-            throw new InvalidOperationException($"Не вдалося завантажити конфігурацію Infisical ({SafeFailure(error)}); перевірте machine identity, project, environment і path.");
+            throw new InvalidOperationException($"Failed to load the Infisical configuration ({SafeFailure(error)}); check the machine identity, project, environment and path.");
         }
 
         if (required)
@@ -51,13 +51,13 @@ public static class InfisicalConfigurationExtensions
             string[] keys = ["ConnectionStrings:Constant_Learning", "Telegram:BotToken", "Telegram:SecretToken",
                 "Telegram:WebhookUrl", "Telegram:MiniAppUrl"];
             if (keys.Any(key => !secrets.TryGetValue(key, out var value) || string.IsNullOrWhiteSpace(value)))
-                throw new InvalidOperationException("У Infisical відсутня обов’язкова конфігурація БД або Telegram.");
+                throw new InvalidOperationException("The required database or Telegram configuration is missing in Infisical.");
 
             var host = configuration["DEPLOY_PUBLIC_HOST"];
             if (!string.IsNullOrWhiteSpace(host)
                 && (secrets["Telegram:WebhookUrl"] != $"https://{host}/api/telegram/webhook"
                     || secrets["Telegram:MiniAppUrl"] != $"https://{host}/"))
-                throw new InvalidOperationException("Telegram URL у Infisical мають збігатися з PUBLIC_HOST деплою.");
+                throw new InvalidOperationException("The Telegram URLs in Infisical must match the deployment PUBLIC_HOST.");
         }
         configuration.AddInMemoryCollection(secrets);
     }
@@ -76,7 +76,7 @@ public static class InfisicalConfigurationExtensions
             catch (Exception error) when (attempt < LoadAttempts && IsTransientFailure(error))
             {
                 var delay = TimeSpan.FromSeconds(1 << (attempt - 1));
-                report($"Infisical недоступний ({SafeFailure(error)}), спроба {attempt}/{LoadAttempts}, повтор через {delay.TotalSeconds:0} с");
+                report($"Infisical is unavailable ({SafeFailure(error)}), attempt {attempt}/{LoadAttempts}, retrying in {delay.TotalSeconds:0} s");
                 sleep(delay);
             }
         }
