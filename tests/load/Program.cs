@@ -170,11 +170,12 @@ using (var scope = factory.Services.CreateScope())
 var scheduler = await factory.Services.GetRequiredService<ISchedulerFactory>().GetScheduler();
 foreach (var name in new[] { "RepetitionJob", "NewWordsJob", "ContentVerification", "SummaryPlanner" }) await scheduler.DeleteJob(new JobKey(name));
 await scheduler.Start();
-var metrics = factory.Services.GetRequiredService<TrainerMetrics>();
+// Знімок метрик через MeterListener замість видаленого ручного експортера.
+using var snapshot = new MetricsSnapshot();
 Console.WriteLine("LOAD_READY http://0.0.0.0:8888");
 while (true)
 {
-    await File.WriteAllTextAsync("/results/metrics-latest.prom", metrics.ExportPrometheus());
+    await File.WriteAllTextAsync("/results/metrics-latest.prom", snapshot.Render());
     await Task.Delay(TimeSpan.FromSeconds(5));
 }
 
