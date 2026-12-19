@@ -38,6 +38,19 @@ public class TelemetryModuleTests
     }
 
     [Fact]
+    public void AddTelemetry_WithEndpointButSdkDisabled_RegistersNoProviders()
+    {
+        using var provider = CreateProvider(new Dictionary<string, string?>
+        {
+            [EndpointKey] = "http://localhost:4318",
+            ["OTEL_SDK_DISABLED"] = "true"
+        });
+
+        provider.GetService<TracerProvider>().Should().BeNull();
+        provider.GetService<MeterProvider>().Should().BeNull();
+    }
+
+    [Fact]
     public void AddTelemetry_WithBlankEndpoint_RegistersNoProviders()
     {
         using var provider = CreateProvider(new Dictionary<string, string?> { [EndpointKey] = "  " });

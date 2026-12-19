@@ -17,7 +17,9 @@ public static class TelemetryModule
 
     public static IServiceCollection AddTelemetry(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
-        if (string.IsNullOrWhiteSpace(configuration[EndpointKey]))
+        // Експорт вимкнено без endpoint або з OTEL_SDK_DISABLED=true (стандарт observability).
+        if (string.IsNullOrWhiteSpace(configuration[EndpointKey])
+            || string.Equals(configuration["OTEL_SDK_DISABLED"]?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
         {
             return services;
         }
