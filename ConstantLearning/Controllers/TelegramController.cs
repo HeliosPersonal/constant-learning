@@ -41,7 +41,7 @@ public class TelegramController(BotUpdateHandler handler, IOptions<TelegramOptio
         catch (Exception ex)
         {
             // Не журналюємо тіло, секрет, персональні поля update чи URL із токеном бота.
-            logger.LogError("Помилка обробки Telegram webhook: {ErrorType}", ex.GetType().Name);
+            logger.LogError("Failed to process Telegram webhook: {ErrorType}", ex.GetType().Name);
         }
 
         return Ok();

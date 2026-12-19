@@ -29,7 +29,7 @@ public sealed class TelegramAuthenticationHandler(
             || string.IsNullOrWhiteSpace(header.Parameter)
             || validator.Validate(header.Parameter) is not { } telegram)
         {
-            Logger.LogInformation("Автентифікацію Telegram відхилено: {Reason}", "invalid_init_data");
+            Logger.LogInformation("Telegram authentication rejected: {Reason}", "invalid_init_data");
             return AuthenticateResult.Fail("auth.invalid_init_data");
         }
 
@@ -51,7 +51,7 @@ public sealed class TelegramAuthenticationHandler(
             claims.Add(new Claim(TelegramAuthentication.LearnerIdClaim, id.ToString()));
         }
 
-        Logger.LogInformation("Автентифікацію Telegram підтверджено для {LearnerId}", learnerId);
+        Logger.LogInformation("Telegram authentication succeeded for {LearnerId}", learnerId);
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name));
     }
@@ -69,7 +69,7 @@ public sealed class TelegramAuthenticationHandler(
 
     protected override Task HandleForbiddenAsync(AuthenticationProperties properties)
     {
-        Logger.LogInformation("Редакторський доступ відхилено для {LearnerId}", Context.User.GetLearnerId());
+        Logger.LogInformation("Editor access denied for {LearnerId}", Context.User.GetLearnerId());
         Response.StatusCode = StatusCodes.Status403Forbidden;
         return Response.WriteAsJsonAsync(new
         {

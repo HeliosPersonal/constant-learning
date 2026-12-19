@@ -71,7 +71,7 @@ public sealed class ContentVerificationWorker(AppDbContext db, ContentPublicatio
             var reason = exception is OperationCanceledException ? "source_timeout"
                 : exception is HttpRequestException or IOException ? "source_unavailable" : "worker_failure";
             // Не записуємо текст зовнішнього винятку, URL чи запропоноване learner значення.
-            logger.LogWarning("Звірка {JobId}: {Reason}, тип {FailureType}", claim.JobId, reason, exception.GetType().Name);
+            logger.LogWarning("Verification {JobId}: {Reason}, type {FailureType}", claim.JobId, reason, exception.GetType().Name);
             await CompleteAsync(claim, new(null, reason, true), cancellationToken);
         }
         return true;
@@ -261,7 +261,7 @@ public sealed class ContentVerificationWorker(AppDbContext db, ContentPublicatio
     private void Log(VerificationJob job)
     {
         Transitions.Add(1, new KeyValuePair<string, object?>("status", job.Status));
-        logger.LogInformation("Звірка {JobId}, report {ReportId}: {Status}, спроб {Attempts}, причина {Reason}",
+        logger.LogInformation("Verification {JobId}, report {ReportId}: {Status}, attempts {Attempts}, reason {Reason}",
             job.Id, job.ContentReportId, job.Status, job.Attempts, job.LastError);
     }
 
