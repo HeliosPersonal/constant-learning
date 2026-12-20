@@ -22,6 +22,12 @@ spec:
       containers:
         - name: constant-learning
           image: ghcr.io/GITHUB_USERNAME/constant-learning:SHA_REPLACED_BY_CICD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
           ports:
             - containerPort: 8888
           env:
