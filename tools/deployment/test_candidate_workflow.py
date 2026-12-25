@@ -41,6 +41,102 @@ PERMISSIONS = {
     "evidence": {"contents": "read", "id-token": "write"},
 }
 TIMEOUTS = {"gate": 5, "test": 30, "build": 30, "publish": 10, "evidence": 5}
+DOTNET_TEST_RUN = (
+    "dotnet test ConstantLearning.Tests/ConstantLearning.Tests.csproj --no-build --configuration Release "
+    '--logger "trx;LogFileName=tests.trx" --results-directory TestResults'
+)
+SCRIPT_CHECKOUT = {
+    "uses": "actions/checkout@v7",
+    "with": {
+        "ref": "${{ github.sha }}",
+        "sparse-checkout": "tools/deployment/candidate.py",
+        "sparse-checkout-cone-mode": False,
+        "persist-credentials": False,
+    },
+}
+# Точні кроки за контрактом. Поля: uses, with, env, id, run (весь текст після strip),
+# run_lines (непорожні рядки точно), run_contains (фрагменти), run_order (рядки в такому порядку).
+GATE_STEPS = [
+    {
+        "uses": "actions/checkout@v7",
+        "with": {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False},
+    },
+    {
+        "env": {
+            "SOURCE_SHA": "${{ inputs.source_sha }}",
+            "RUN_ID": "${{ inputs.olympus_run_id }}",
+            "OPERATION_KEY": "${{ inputs.olympus_operation_key }}",
+        },
+        "run": 'python3 tools/deployment/candidate.py check-inputs --source-sha "$SOURCE_SHA" '
+               '--olympus-run-id "$RUN_ID" --olympus-operation-key "$OPERATION_KEY" --ref "$GITHUB_REF"',
+    },
+    {
+        "id": "meta",
+        "run": 'echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/constant-learning" >> "$GITHUB_OUTPUT"',
+    },
+]
+PUBLISH_STEPS = [
+    dict(SCRIPT_CHECKOUT),
+    {
+        "uses": "actions/download-artifact@v7",
+        "with": {"name": "candidate-image", "path": "${{ runner.temp }}/image"},
+    },
+    {
+        "uses": "docker/login-action@v4",
+        "with": {
+            "registry": "ghcr.io",
+            "username": "${{ github.actor }}",
+            "password": "${{ secrets.GITHUB_TOKEN }}",
+        },
+    },
+    {
+        "run_lines": [
+            'docker load --input "$RUNNER_TEMP/image/candidate-image.tar"',
+            'docker tag candidate:local "$IMAGE:candidate-$SOURCE_SHA"',
+            'docker push "$IMAGE:candidate-$SOURCE_SHA"',
+        ],
+    },
+    {
+        "id": "push",
+        "run_contains": [
+            "docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "
+            '"$IMAGE:candidate-$SOURCE_SHA"',
+            "$GITHUB_OUTPUT",
+        ],
+    },
+    {
+        "env": {"DIGEST": "${{ steps.push.outputs.digest }}"},
+        "run": 'python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" '
+               '--image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json',
+    },
+    {
+        "uses": "actions/upload-artifact@v7.0.2",
+        "with": {"name": "candidate-manifest", "path": "candidate.json"},
+        "with_optional": ("if-no-files-found",),
+    },
+]
+EVIDENCE_STEPS = [
+    dict(SCRIPT_CHECKOUT),
+    {
+        "env": {
+            "SOURCE_SHA": "${{ needs.publish.outputs.source_sha }}",
+            "IMAGE": "${{ needs.publish.outputs.image }}",
+            "DIGEST": "${{ needs.publish.outputs.digest }}",
+            "RUN_ID": "${{ inputs.olympus_run_id }}",
+            "TESTS_SUMMARY": "${{ needs.test.outputs.tests }}",
+            "OLYMPUS_EVIDENCE_URL": "${{ vars.OLYMPUS_EVIDENCE_URL }}",
+        },
+        "run_contains": ["::notice::", "exit 0", '-z "$OLYMPUS_EVIDENCE_URL"'],
+        "run_order": [
+            'python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" '
+            '--image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json',
+            "printf '%s' \"$TESTS_SUMMARY\" > tests-summary.json",
+            "python3 -I tools/deployment/candidate.py post-evidence --kind build --manifest candidate.json",
+            "python3 -I tools/deployment/candidate.py post-evidence --kind tests --manifest candidate.json "
+            "--results tests-summary.json",
+        ],
+    },
+]
 
 
 def as_list(value):
@@ -459,6 +555,63 @@ class WorkflowTests(unittest.TestCase):
             "cancel-in-progress": False,
         })
         self.assertNotIn("constant-learning-production", self.text)
+
+    def assert_steps_exact(self, name, expected):
+        """Перевіряє кожен крок завдання: uses, with, env, id і текст run за контрактом."""
+        steps = self.steps(name)
+        self.assertEqual(len(steps), len(expected), f"кількість кроків у {name}")
+        for index, (step, want) in enumerate(zip(steps, expected)):
+            with self.subTest(job=name, step=index):
+                self.assertEqual(step.get("uses"), want.get("uses"))
+                with_ = dict(step.get("with") or {})
+                for key in want.get("with_optional", ()):
+                    with_.pop(key, None)
+                self.assertEqual(with_ or None, want.get("with"))
+                self.assertEqual(step.get("env", {}), want.get("env", {}))
+                self.assertEqual(step.get("id"), want.get("id"))
+                text = step.get("run") if isinstance(step.get("run"), str) else ""
+                lines = [line.strip() for line in text.splitlines() if line.strip()]
+                if "run" in want:
+                    self.assertIn("run", step)
+                    self.assertEqual(text.strip(), want["run"])
+                if "run_lines" in want:
+                    self.assertEqual(lines, want["run_lines"])
+                for fragment in want.get("run_contains", ()):
+                    self.assertIn(fragment, text)
+                position = -1
+                for command in want.get("run_order", ()):
+                    self.assertIn(command, lines)
+                    self.assertGreater(lines.index(command), position, command)
+                    position = lines.index(command)
+                if not any(key in want for key in ("run", "run_lines", "run_contains", "run_order")):
+                    self.assertNotIn("run", step)
+
+    def test_gate_publish_and_evidence_steps_are_exact(self):
+        """Кроки gate, publish і evidence точно відповідають контракту; evidence не завантажує артефактів."""
+        self.assert_steps_exact("gate", GATE_STEPS)
+        self.assert_steps_exact("publish", PUBLISH_STEPS)
+        self.assert_steps_exact("evidence", EVIDENCE_STEPS)
+
+    def test_dotnet_test_step_run_is_exact(self):
+        """Крок dotnet test має точний текст, каталог source і без continue-on-error чи if."""
+        found = [step for step in self.steps("test") if str(step.get("run", "")).strip().startswith("dotnet test ")]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["run"].strip(), DOTNET_TEST_RUN)
+        self.assertEqual(found[0].get("working-directory"), "source")
+        self.assertNotIn("continue-on-error", found[0])
+        self.assertNotIn("if", found[0])
+
+    def test_no_continue_on_error_or_step_conditions(self):
+        """Жодного continue-on-error у файлі; жоден крок не має if; жодного '|| true' у run."""
+        self.assertNotIn("continue-on-error", self.text)
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("continue-on-error", job)
+                for step in job.get("steps", []):
+                    self.assertNotIn("if", step)
+        for name, run in self.run_blocks():
+            with self.subTest(job=name):
+                self.assertNotIn("|| true", run)
 
     def test_no_dispatch_or_deploy_step(self):
         """Жоден крок не викликає gh workflow run, API диспетчеризації, deploy.py або repository_dispatch."""

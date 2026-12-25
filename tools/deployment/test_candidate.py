@@ -170,16 +170,18 @@ class CheckInputsTests(unittest.TestCase):
             "refs/pull/1/merge",
         ]
         for ref in refs:
-            with self.subTest(ref=ref), self.assertRaises(candidate.CandidateError) as context:
-                self.check(ref=ref)
-            self.assertEqual(_code(context), "ref_not_allowed")
+            with self.subTest(ref=ref):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    self.check(ref=ref)
+                self.assertEqual(_code(context), "ref_not_allowed")
 
     def test_rejects_short_or_upper_case_sha(self):
         """SHA короткий, довгий або у верхньому регістрі відхиляється як bad_sha."""
         for sha in (SHA[:39], SHA + "a", SHA.upper()):
-            with self.subTest(sha=sha), self.assertRaises(candidate.CandidateError) as context:
-                self.check(sha=sha)
-            self.assertEqual(_code(context), "bad_sha")
+            with self.subTest(sha=sha):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    self.check(sha=sha)
+                self.assertEqual(_code(context), "bad_sha")
 
     def test_rejects_sha_not_on_main(self):
         """Коміт, якого немає в origin/main, відхиляється як not_on_main."""
@@ -190,9 +192,10 @@ class CheckInputsTests(unittest.TestCase):
     def test_rejects_non_uuid_run_id(self):
         """Ідентифікатор запуску Olympus має бути UUID."""
         for run in ("not-a-uuid", RUN[:-1], RUN + "0"):
-            with self.subTest(run=run), self.assertRaises(candidate.CandidateError) as context:
-                self.check(run=run)
-            self.assertEqual(_code(context), "bad_run_id")
+            with self.subTest(run=run):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    self.check(run=run)
+                self.assertEqual(_code(context), "bad_run_id")
 
 
 class OperationKeyTests(unittest.TestCase):
@@ -214,9 +217,10 @@ class OperationKeyTests(unittest.TestCase):
             "a" * 300,
         ]
         for key in bad_keys:
-            with self.subTest(key=key[:60]), self.assertRaises(candidate.CandidateError) as context:
-                candidate.check_operation_key(key)
-            self.assertEqual(_code(context), "bad_operation_key")
+            with self.subTest(key=key[:60]):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.check_operation_key(key)
+                self.assertEqual(_code(context), "bad_operation_key")
 
     def test_cli_check_inputs_requires_operation_key(self):
         """CLI завершується з кодом 2, пише bad_operation_key і не відлунює сам ключ."""
@@ -244,16 +248,18 @@ class ManifestTests(unittest.TestCase):
         """Тег, порожнє значення і дайджест у верхньому регістрі відхиляються як bad_digest."""
         bad_digests = [IMAGE + ":candidate-" + SHA, "", "sha256:" + "AB" * 32]
         for digest in bad_digests:
-            with self.subTest(digest=digest), self.assertRaises(candidate.CandidateError) as context:
-                candidate.build_manifest(GITHUB_ENV, SHA, IMAGE, digest, RUN, NOW)
-            self.assertEqual(_code(context), "bad_digest")
+            with self.subTest(digest=digest):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.build_manifest(GITHUB_ENV, SHA, IMAGE, digest, RUN, NOW)
+                self.assertEqual(_code(context), "bad_digest")
 
     def test_foreign_image_is_rejected(self):
         """Образ з іншого репозиторію або іншим іменем відхиляється як foreign_image."""
         for image in ("ghcr.io/someone-else/constant-learning", "ghcr.io/heliospersonal/other"):
-            with self.subTest(image=image), self.assertRaises(candidate.CandidateError) as context:
-                candidate.build_manifest(GITHUB_ENV, SHA, image, DIGEST, RUN, NOW)
-            self.assertEqual(_code(context), "foreign_image")
+            with self.subTest(image=image):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.build_manifest(GITHUB_ENV, SHA, image, DIGEST, RUN, NOW)
+                self.assertEqual(_code(context), "foreign_image")
 
     def test_manifest_file_mode_is_0600(self):
         """Файл манифесту записується з правами 0600 і містить той самий JSON."""
@@ -449,9 +455,10 @@ class OidcTests(unittest.TestCase):
             {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token"},
         ]
         for env in envs:
-            with self.subTest(env=sorted(env)), self.assertRaises(candidate.CandidateError) as context:
-                candidate.fetch_oidc_token(env, opener=FakeOpener(body=b'{"value":"x"}'))
-            self.assertEqual(_code(context), "oidc_unavailable")
+            with self.subTest(env=sorted(env)):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.fetch_oidc_token(env, opener=FakeOpener(body=b'{"value":"x"}'))
+                self.assertEqual(_code(context), "oidc_unavailable")
 
     def test_failed_request_or_missing_value_raises_oidc_unavailable(self):
         """Помилка запиту або відповідь без поля value теж дають oidc_unavailable."""
@@ -461,9 +468,10 @@ class OidcTests(unittest.TestCase):
             FakeOpener(body=b'{"other":"x"}'),
         ]
         for opener in cases:
-            with self.subTest(opener=opener), self.assertRaises(candidate.CandidateError) as context:
-                candidate.fetch_oidc_token(env, opener=opener)
-            self.assertEqual(_code(context), "oidc_unavailable")
+            with self.subTest(opener=opener):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.fetch_oidc_token(env, opener=opener)
+                self.assertEqual(_code(context), "oidc_unavailable")
 
 
 class EvidenceBodyTests(unittest.TestCase):
@@ -493,6 +501,28 @@ class EvidenceBodyTests(unittest.TestCase):
             candidate.evidence_body("tests", MANIFEST, None, RUN)
         self.assertEqual(_code(context), "missing_results")
 
+    def test_tests_results_shape_is_enforced(self):
+        """Результати tests мають рівно ключі suite, passed, failed, skipped; інакше bad_results."""
+        valid = {"suite": "dotnet-test", "passed": 1, "failed": 0, "skipped": 0}
+        self.assertEqual(candidate.evidence_body("tests", MANIFEST, valid, RUN)["result"], valid)
+        bad_results = [
+            dict(valid, extra=1),
+            {key: value for key, value in valid.items() if key != "skipped"},
+            dict(valid, passed="1"),
+            dict(valid, failed=-1),
+            dict(valid, passed=True),
+            dict(valid, skipped=False),
+            dict(valid, suite="xunit"),
+            dict(valid, passed=1.5),
+            [1, 2, 3, 4],
+            "dotnet-test",
+        ]
+        for results in bad_results:
+            with self.subTest(results=results):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.evidence_body("tests", MANIFEST, results, RUN)
+                self.assertEqual(_code(context), "bad_results")
+
     def test_producer_identity_is_not_in_body(self):
         """Ідентичність виробника (producer, run_id, workflow) не потрапляє в тіло ні для одного типу."""
         results = {"suite": "dotnet-test", "passed": 1, "failed": 0, "skipped": 0}
@@ -510,6 +540,57 @@ class EvidenceBodyTests(unittest.TestCase):
         with self.assertRaises(candidate.CandidateError) as context:
             candidate.evidence_body("deploy", MANIFEST, None, RUN)
         self.assertEqual(_code(context), "bad_kind")
+
+
+class RealGitTests(unittest.TestCase):
+    """Перевірка предка main і головки гілки olympus/* через справжній git у тимчасовому репозиторії."""
+
+    def git(self, *args):
+        subprocess.run(
+            ["git", "-c", "user.name=test", "-c", "user.email=test@example.test",
+             "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True,
+        )
+
+    def rev(self, name):
+        return subprocess.run(
+            ["git", "rev-parse", name], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def setUp(self):
+        # Тимчасовий каталог видаляється після тесту; поточний каталог повертається.
+        workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(workdir.cleanup)
+        previous = os.getcwd()
+        os.chdir(workdir.name)
+        self.addCleanup(os.chdir, previous)
+        self.git("init", "-q")
+        self.git("commit", "-q", "--allow-empty", "-m", "основа")
+        self.base = self.rev("HEAD")
+        # origin/main вказує на основу; наступний коміт уже не є предком origin/main.
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("commit", "-q", "--allow-empty", "-m", "нова головка")
+        self.head_only = self.rev("HEAD")
+
+    def test_main_ancestor_is_accepted(self):
+        """Предок origin/main приймається на main, без ін'єкцій."""
+        candidate.check_inputs(self.base, RUN, APPROVED_REF)
+
+    def test_commit_not_on_origin_main_is_rejected(self):
+        """Коміт, якого немає в origin/main, відхиляється як not_on_main; перевірка не завжди істинна."""
+        with self.assertRaises(candidate.CandidateError) as context:
+            candidate.check_inputs(self.head_only, RUN, APPROVED_REF)
+        self.assertEqual(_code(context), "not_on_main")
+
+    def test_role_branch_head_is_accepted(self):
+        """Головка рольової гілки (HEAD чекауту) приймається, навіть якщо вона не в origin/main."""
+        candidate.check_inputs(self.head_only, RUN, OLYMPUS_REF)
+
+    def test_role_branch_with_other_sha_is_rejected(self):
+        """SHA, що не є головкою HEAD, відхиляється як sha_not_branch_head."""
+        with self.assertRaises(candidate.CandidateError) as context:
+            candidate.check_inputs(self.base, RUN, OLYMPUS_REF)
+        self.assertEqual(_code(context), "sha_not_branch_head")
 
 
 class PostTests(unittest.TestCase):
@@ -535,9 +616,10 @@ class PostTests(unittest.TestCase):
         """Не-HTTPS адреса відхиляється як bad_evidence_url, і запит не відправляється."""
         for url in ("http://olympus.example.test/api/v1/machine/release-evidence", ""):
             opener = MagicMock()
-            with self.subTest(url=url), self.assertRaises(candidate.CandidateError) as context:
-                candidate.post_evidence(url, "id-token-xyz", self.BODY, opener=opener)
-            self.assertEqual(_code(context), "bad_evidence_url")
+            with self.subTest(url=url):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.post_evidence(url, "id-token-xyz", self.BODY, opener=opener)
+                self.assertEqual(_code(context), "bad_evidence_url")
             opener.assert_not_called()
 
     def test_non_2xx_raises_post_failed(self):
@@ -550,10 +632,10 @@ class PostTests(unittest.TestCase):
             FakeOpener(error=urllib.error.URLError("down")),
         ]
         for opener in cases:
-            with self.subTest(opener=opener.status if opener.error is None else repr(opener.error)), \
-                    self.assertRaises(candidate.CandidateError) as context:
-                candidate.post_evidence(EVIDENCE_URL, "id-token-xyz", self.BODY, opener=opener)
-            self.assertEqual(_code(context), "post_failed")
+            with self.subTest(opener=opener.status if opener.error is None else repr(opener.error)):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.post_evidence(EVIDENCE_URL, "id-token-xyz", self.BODY, opener=opener)
+                self.assertEqual(_code(context), "post_failed")
 
     def test_default_opener_follows_no_redirect(self):
         """Типовий відкривач має єдиний обробник редиректів, що повертає None і не переходить за 3xx."""
