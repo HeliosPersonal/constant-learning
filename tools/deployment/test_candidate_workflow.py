@@ -131,12 +131,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(gate_check[0].get("env", {}).get("OPERATION_KEY"), "${{ inputs.olympus_operation_key }}")
 
     def test_every_other_job_needs_gate(self):
-        """Gate не має needs, а кожне інше завдання має gate у needs."""
+        """Кожне завдання, крім gate, досягає gate через ланцюг needs і не має if, що дозволяє запуск після збою."""
         self.assertEqual(set(self.jobs), set(JOBS))
         self.assertEqual(as_list(self.job("gate").get("needs")), [])
         for name in JOBS[1:]:
             with self.subTest(job=name):
-                self.assertIn("gate", as_list(self.job(name).get("needs")))
+                reached = set()
+                pending = list(as_list(self.job(name).get("needs")))
+                while pending:
+                    dependency = pending.pop()
+                    self.assertIn(dependency, self.jobs)
+                    if dependency not in reached:
+                        reached.add(dependency)
+                        pending.extend(as_list(self.job(dependency).get("needs")))
+                self.assertIn("gate", reached)
+                condition = str(self.job(name).get("if", ""))
+                for function in ("always()", "failure()", "cancelled()"):
+                    self.assertNotIn(function, condition)
 
     def test_gate_runs_check_inputs_on_dispatch_checkout(self):
         """Gate робить dispatch checkout з fetch-depth 0 і запускає check-inputs з точними аргументами."""
