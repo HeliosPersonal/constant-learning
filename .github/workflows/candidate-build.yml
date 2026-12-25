@@ -166,7 +166,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           name: candidate-image
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/image
 
       - name: Увійти до GHCR
         uses: docker/login-action@v4
@@ -177,7 +177,7 @@ jobs:
 
       - name: Опублікувати образ без його запуску
         run: |
-          docker load --input "$RUNNER_TEMP/candidate-image.tar"
+          docker load --input "$RUNNER_TEMP/image/candidate-image.tar"
           docker tag candidate:local "$IMAGE:candidate-$SOURCE_SHA"
           docker push "$IMAGE:candidate-$SOURCE_SHA"
 
@@ -228,20 +228,21 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Отримати manifest кандидата
-        uses: actions/download-artifact@v7
-        with:
-          name: candidate-manifest
-
+      # Артефакти тут не завантажуються: job test і build могли б їх підмінити.
       - name: Надіслати докази збірки та тестів
         env:
-          OLYMPUS_EVIDENCE_URL: ${{ vars.OLYMPUS_EVIDENCE_URL }}
+          SOURCE_SHA: ${{ needs.publish.outputs.source_sha }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          RUN_ID: ${{ inputs.olympus_run_id }}
           TESTS_SUMMARY: ${{ needs.test.outputs.tests }}
+          OLYMPUS_EVIDENCE_URL: ${{ vars.OLYMPUS_EVIDENCE_URL }}
         run: |
           if [[ -z "$OLYMPUS_EVIDENCE_URL" ]]; then
             echo "::notice::OLYMPUS_EVIDENCE_URL не задано, докази не надсилаються"
             exit 0
           fi
+          python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" --image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json
           printf '%s' "$TESTS_SUMMARY" > tests-summary.json
           python3 -I tools/deployment/candidate.py post-evidence --kind build --manifest candidate.json
           python3 -I tools/deployment/candidate.py post-evidence --kind tests --manifest candidate.json --results tests-summary.json

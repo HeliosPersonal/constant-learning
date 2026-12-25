@@ -129,6 +129,17 @@ def write_manifest(path: str, manifest: dict) -> None:
     _write_json(path, manifest)
 
 
+def _check_results(results) -> None:
+    """Підсумок тестів надходить з job, де виконувався код кандидата: перевіряємо його форму."""
+    counters = ("passed", "failed", "skipped")
+    if not isinstance(results, dict) or set(results) != {"suite", *counters}:
+        raise CandidateError("bad_results")
+    # type, а не isinstance: bool є підкласом int.
+    if results["suite"] != "dotnet-test" or not all(
+            type(results[name]) is int and results[name] >= 0 for name in counters):
+        raise CandidateError("bad_results")
+
+
 def evidence_body(kind: str, manifest: dict, results: Optional[dict], olympus_run_id: str) -> dict:
     """Тіло T4; ідентичність виробника Olympus читає з OIDC-токена, а не з тіла."""
     if kind == "build":
@@ -136,6 +147,7 @@ def evidence_body(kind: str, manifest: dict, results: Optional[dict], olympus_ru
     elif kind == "tests":
         if results is None:
             raise CandidateError("missing_results")
+        _check_results(results)
         result = results
     else:
         raise CandidateError("bad_kind")
