@@ -1,0 +1,12 @@
+{
+  "base": "64921a1ea235ef22885e7dd922d87205abd05ea7",
+  "sha256": {
+    ".github/workflows/ci-cd.yml": "4cab943e33648d0f033dc1e1d52a803d64d0f3e2c37202fd318628bc0e55c0c7",
+    ".github/workflows/backend-tests.yml": "099150dbcd19b60bb2c75241a5a7c417a6fbd9884f0ad95de370fcb4f27d423f",
+    ".github/workflows/load-report-artifact.yml": "a6287fab4dd2774b27a1d9aa1cde3cd2cb7f14e20b72a79f14487465b1c60c4e",
+    "tools/deployment/deploy.py": "85ad3b0969282cda731ea0f63c17a74757f5e6bc102e51a08558a22620e47a11",
+    "tools/deployment/test_deploy.py": "86d1b9ee1fbdc809dc8adf2edfd47c6364cb23f24cff3b0de576c1e488242565",
+    "k8s/base/deployment.yaml": "1c359a9f2b9d62084d2406ceb73eb227ef5191ac0b90f9975025cd9be7aa78ea",
+    "k8s/overlays/production/ingress.yaml": "157f34ad0776f605cbb34574aab4242eae86c49a64550b4419896ba39db8924c"
+  }
+}

@@ -1,0 +1,248 @@
+name: Candidate build
+run-name: olympus ${{ inputs.olympus_operation_key }}
+
+# Код кандидата виконується лише в test і build: там немає OIDC-токена та права запису пакетів.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "40-hex commit: an ancestor of main when dispatched on main, or the head of the dispatched olympus/* branch"
+        required: true
+        type: string
+      olympus_run_id:
+        description: "Olympus run UUID this candidate belongs to"
+        required: true
+        type: string
+      olympus_operation_key:
+        description: "Olympus CI operation key (agent-delivery T6 ci_input); the run name carries it for reconciliation"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "candidate-${{ inputs.source_sha }}"
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: "Перевірка входів"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - name: Отримати запущений коміт
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Перевірити входи запуску
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RUN_ID: ${{ inputs.olympus_run_id }}
+          OPERATION_KEY: ${{ inputs.olympus_operation_key }}
+        run: python3 tools/deployment/candidate.py check-inputs --source-sha "$SOURCE_SHA" --olympus-run-id "$RUN_ID" --olympus-operation-key "$OPERATION_KEY" --ref "$GITHUB_REF"
+
+      - name: Визначити назву образу
+        id: meta
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/constant-learning" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: "Тести кандидата"
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CI: 'true'
+    outputs:
+      tests: ${{ steps.summary.outputs.tests }}
+    steps:
+      - name: Отримати інструменти запущеного коміту
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Отримати код кандидата
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          persist-credentials: false
+
+      - name: Налаштувати .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Перевірити Docker для обов'язкових PostgreSQL-тестів
+        run: docker info
+
+      - name: Зібрати бекенд
+        working-directory: source
+        run: dotnet build ConstantLearning.slnx --configuration Release
+
+      - name: Виконати тести
+        working-directory: source
+        run: dotnet test ConstantLearning.Tests/ConstantLearning.Tests.csproj --no-build --configuration Release --logger "trx;LogFileName=tests.trx" --results-directory TestResults
+
+      - name: Підсумувати результати тестів
+        run: python3 trusted/tools/deployment/candidate.py summarize-trx --trx source/TestResults/tests.trx --out tests-summary.json
+
+      - name: Передати підсумок тестів
+        id: summary
+        run: echo "tests=$(python3 -c 'import json;print(json.dumps(json.load(open("tests-summary.json")),separators=(",",":")))')" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: "Збірка образу кандидата"
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Отримати код кандидата
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Налаштувати Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Зібрати образ в архів
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./ConstantLearning/Dockerfile
+          tags: candidate:local
+          outputs: type=docker,dest=${{ runner.temp }}/candidate-image.tar
+          provenance: false
+
+      - name: Зберегти архів образу
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: candidate-image
+          path: ${{ runner.temp }}/candidate-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: "Публікація образу"
+    needs: [gate, test, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ needs.gate.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+      source_sha: ${{ inputs.source_sha }}
+    env:
+      IMAGE: ${{ needs.gate.outputs.image }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      RUN_ID: ${{ inputs.olympus_run_id }}
+    steps:
+      - name: Отримати лише candidate.py
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools/deployment/candidate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Отримати архів образу
+        uses: actions/download-artifact@v7
+        with:
+          name: candidate-image
+          path: ${{ runner.temp }}/image
+
+      - name: Увійти до GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Опублікувати образ без його запуску
+        run: |
+          docker load --input "$RUNNER_TEMP/image/candidate-image.tar"
+          docker tag candidate:local "$IMAGE:candidate-$SOURCE_SHA"
+          docker push "$IMAGE:candidate-$SOURCE_SHA"
+
+      - name: Визначити digest опублікованого образу
+        id: push
+        run: |
+          repo_digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:candidate-$SOURCE_SHA")
+          digest=""
+          while IFS= read -r line; do
+            if [[ "$line" == "$IMAGE@"* ]]; then
+              digest="${line#*@}"
+            fi
+          done <<< "$repo_digests"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Немає digest для опублікованого образу"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Записати manifest кандидата
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" --image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json
+
+      - name: Зберегти manifest кандидата
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: candidate-manifest
+          path: candidate.json
+          if-no-files-found: error
+
+  evidence:
+    name: "Докази для Olympus"
+    needs: [publish, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    environment: candidate
+    steps:
+      - name: Отримати лише candidate.py
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools/deployment/candidate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Артефакти тут не завантажуються: job test і build могли б їх підмінити.
+      - name: Надіслати докази збірки та тестів
+        env:
+          SOURCE_SHA: ${{ needs.publish.outputs.source_sha }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          RUN_ID: ${{ inputs.olympus_run_id }}
+          TESTS_SUMMARY: ${{ needs.test.outputs.tests }}
+          OLYMPUS_EVIDENCE_URL: ${{ vars.OLYMPUS_EVIDENCE_URL }}
+        run: |
+          if [[ -z "$OLYMPUS_EVIDENCE_URL" ]]; then
+            echo "::notice::OLYMPUS_EVIDENCE_URL не задано, докази не надсилаються"
+            exit 0
+          fi
+          python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" --image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json
+          printf '%s' "$TESTS_SUMMARY" > tests-summary.json
+          python3 -I tools/deployment/candidate.py post-evidence --kind build --manifest candidate.json
+          python3 -I tools/deployment/candidate.py post-evidence --kind tests --manifest candidate.json --results tests-summary.json
