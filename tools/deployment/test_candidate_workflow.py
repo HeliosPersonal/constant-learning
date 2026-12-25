@@ -24,23 +24,26 @@ ALLOWED_USES = (
     "actions/upload-artifact@v7.0.2",
     "actions/download-artifact@v7",
 )
-JOBS = ("gate", "test", "build", "publish", "evidence")
+JOBS = ("gate", "test", "build", "publish", "smoke", "evidence")
 MAIN_IF = "github.ref == 'refs/heads/main'"
 NEEDS = {
     "gate": [],
     "test": ["gate"],
     "build": ["gate"],
     "publish": ["gate", "test", "build"],
-    "evidence": ["publish", "test"],
+    "smoke": ["publish"],
+    "evidence": ["publish", "test", "smoke"],
 }
 PERMISSIONS = {
     "gate": {"contents": "read"},
     "test": {"contents": "read"},
     "build": {"contents": "read"},
     "publish": {"contents": "read", "packages": "write"},
+    "smoke": {"contents": "read"},
     "evidence": {"contents": "read", "id-token": "write"},
 }
-TIMEOUTS = {"gate": 5, "test": 30, "build": 30, "publish": 10, "evidence": 5}
+TIMEOUTS = {"gate": 5, "test": 30, "build": 30, "publish": 10, "smoke": 15, "evidence": 5}
+SMOKE_SCRIPTS = ("tools/deployment/candidate.py", "tools/deployment/smoke_candidate.py")
 DOTNET_TEST_RUN = (
     "dotnet test ConstantLearning.Tests/ConstantLearning.Tests.csproj --no-build --configuration Release "
     '--logger "trx;LogFileName=tests.trx" --results-directory TestResults'
@@ -125,6 +128,7 @@ EVIDENCE_STEPS = [
             "RUN_ID": "${{ inputs.olympus_run_id }}",
             "TESTS_SUMMARY": "${{ needs.test.outputs.tests }}",
             "OLYMPUS_EVIDENCE_URL": "${{ vars.OLYMPUS_EVIDENCE_URL }}",
+            "SMOKE_RECORD": "${{ needs.smoke.outputs.record }}",
         },
         "run_contains": ["::notice::", "exit 0", '-z "$OLYMPUS_EVIDENCE_URL"'],
         "run_order": [
@@ -134,6 +138,19 @@ EVIDENCE_STEPS = [
             "python3 -I tools/deployment/candidate.py post-evidence --kind build --manifest candidate.json",
             "python3 -I tools/deployment/candidate.py post-evidence --kind tests --manifest candidate.json "
             "--results tests-summary.json",
+            "printf '%s' \"$SMOKE_RECORD\" > smoke.json",
+            "python3 -I tools/deployment/candidate.py post-evidence --kind smoke --manifest candidate.json "
+            "--results smoke.json",
+        ],
+    },
+    {
+        "env": {
+            "DIGEST": "${{ needs.publish.outputs.digest }}",
+            "SMOKE_RECORD": "${{ needs.smoke.outputs.record }}",
+        },
+        "run_order": [
+            "printf '%s' \"$SMOKE_RECORD\" > smoke.json",
+            'python3 -I tools/deployment/candidate.py check-smoke --results smoke.json --digest "$DIGEST"',
         ],
     },
 ]
@@ -266,8 +283,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("$GITHUB_OUTPUT", meta["run"])
         self.assertEqual(self.job("gate")["outputs"], {"image": "${{ steps.meta.outputs.image }}"})
 
-    def test_five_jobs_with_exact_needs_and_permissions(self):
-        """Ровно п'ять завдань з точними needs, if і permissions; верхній рівень лише contents: read."""
+    def test_six_jobs_with_exact_needs_and_permissions(self):
+        """Ровно шість завдань з точними needs, if і permissions; верхній рівень лише contents: read."""
         self.assertEqual(set(self.jobs), set(JOBS))
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         for name in JOBS:
@@ -275,7 +292,7 @@ class WorkflowTests(unittest.TestCase):
                 job = self.job(name)
                 self.assertEqual(sorted(as_list(job.get("needs"))), sorted(NEEDS[name]))
                 self.assertEqual(job.get("permissions"), PERMISSIONS[name])
-                if name in ("publish", "evidence"):
+                if name in ("publish", "smoke", "evidence"):
                     self.assertEqual(job.get("if"), MAIN_IF)
                 else:
                     self.assertNotIn("if", job)
@@ -400,8 +417,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(holders, {"publish"})
 
     def test_publish_and_evidence_run_only_on_main(self):
-        """Publish і evidence мають if лише для refs/heads/main; інші завдання if не мають."""
+        """Publish, smoke і evidence мають if лише для refs/heads/main; інші завдання if не мають."""
         self.assertEqual(self.job("publish").get("if"), MAIN_IF)
+        self.assertEqual(self.job("smoke").get("if"), MAIN_IF)
         self.assertEqual(self.job("evidence").get("if"), MAIN_IF)
         for name in ("gate", "test", "build"):
             self.assertNotIn("if", self.job(name))
@@ -459,7 +477,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(uses, ALLOWED_USES)
 
     def test_job_outputs_map_to_steps(self):
-        """Виходи gate, test і publish точно відповідають кроках; інші завдання виходів не мають."""
+        """Виходи gate, test, publish і smoke точно відповідають кроках; інші завдання виходів не мають."""
         self.assertEqual(self.job("gate")["outputs"], {"image": "${{ steps.meta.outputs.image }}"})
         self.assertEqual(self.job("test")["outputs"], {"tests": "${{ steps.summary.outputs.tests }}"})
         self.assertEqual(self.job("publish")["outputs"], {
@@ -468,12 +486,14 @@ class WorkflowTests(unittest.TestCase):
             "source_sha": "${{ inputs.source_sha }}",
         })
         self.find_step("publish", "push")
+        self.assertEqual(self.job("smoke")["outputs"], {"record": "${{ steps.run.outputs.record }}"})
+        self.find_step("smoke", "run")
         for name in ("build", "evidence"):
             self.assertNotIn("outputs", self.job(name))
 
     def test_every_checkout_disables_credentials(self):
         """Кожен checkout має persist-credentials: false, і checkout є в кожному завданні, що його використовує."""
-        for name in ("gate", "test", "build", "publish", "evidence"):
+        for name in ("gate", "test", "build", "publish", "smoke", "evidence"):
             checkouts = self.checkouts(name)
             self.assertTrue(checkouts, name)
             for step in checkouts:
@@ -600,6 +620,62 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(found[0].get("working-directory"), "source")
         self.assertNotIn("continue-on-error", found[0])
         self.assertNotIn("if", found[0])
+
+    def test_smoke_steps_are_exact(self):
+        """Job smoke: checkout двох скриптів з github.sha, один крок run з env і без docker чи artifact."""
+        steps = self.steps("smoke")
+        self.assertEqual(len(steps), 2)
+        checkout = steps[0]
+        self.assertEqual(checkout.get("uses"), "actions/checkout@v7")
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        lines = [line.strip() for line in str(checkout["with"]["sparse-checkout"]).splitlines() if line.strip()]
+        self.assertEqual(lines, list(SMOKE_SCRIPTS))
+        self.assertIs(checkout["with"]["sparse-checkout-cone-mode"], False)
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        run_step = steps[1]
+        self.assertEqual(run_step.get("id"), "run")
+        self.assertEqual(run_step.get("env"), {
+            "SOURCE_SHA": "${{ needs.publish.outputs.source_sha }}",
+            "IMAGE": "${{ needs.publish.outputs.image }}",
+            "DIGEST": "${{ needs.publish.outputs.digest }}",
+            "RUN_ID": "${{ inputs.olympus_run_id }}",
+        })
+        run_lines = [line.strip() for line in run_step["run"].splitlines() if line.strip()]
+        position = -1
+        for command in (
+            'python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" '
+            '--image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json',
+            "status=0",
+            'python3 -I tools/deployment/smoke_candidate.py --image "$IMAGE" --digest "$DIGEST" '
+            "--manifest candidate.json --out smoke.json || status=$?",
+            'if [[ ! -s smoke.json ]]; then exit "$status"; fi',
+            "echo \"record=$(python3 -I -c 'import json;print(json.dumps(json.load(open(\"smoke.json\")),"
+            "separators=(\",\",\":\")))')\" >> \"$GITHUB_OUTPUT\"",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, run_lines)
+                self.assertGreater(run_lines.index(command), position)
+                position = run_lines.index(command)
+        self.assertNotRegex(run_step["run"], r"\bdocker\b")
+        self.assertEqual(
+            [step for step in steps if "download-artifact" in str(step.get("uses", ""))], [])
+        self.assertNotIn("environment", self.job("smoke"))
+        self.assertNotIn("id-token", self.job("smoke").get("permissions", {}))
+
+    def test_evidence_checks_smoke_last(self):
+        """Evidence шле smoke у пості, а останній крок перевіряє запис через check-smoke."""
+        steps = self.steps("evidence")
+        checks = [step for step in steps if "check-smoke" in str(step.get("run", ""))]
+        self.assertEqual(len(checks), 1)
+        self.assertIs(steps[-1], checks[0])
+        self.assertIn('check-smoke --results smoke.json --digest "$DIGEST"', checks[0]["run"])
+
+    def test_no_staging_target(self):
+        """Жодного staging-середовища чи kubectl; єдине environment у файлі — candidate."""
+        self.assertNotIn("staging", self.text.lower())
+        self.assertNotIn("kubectl", self.text)
+        environments = {name: job["environment"] for name, job in self.jobs.items() if "environment" in job}
+        self.assertEqual(set(environments.values()), {"candidate"})
 
     def test_no_continue_on_error_or_step_conditions(self):
         """Жодного continue-on-error у файлі; жоден крок не має if; жодного '|| true' у run."""

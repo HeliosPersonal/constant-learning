@@ -209,9 +209,45 @@ jobs:
           path: candidate.json
           if-no-files-found: error
 
+  smoke:
+    name: "Smoke-перевірка образу"
+    needs: publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      record: ${{ steps.run.outputs.record }}
+    steps:
+      - name: Отримати лише скрипти перевірки
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            tools/deployment/candidate.py
+            tools/deployment/smoke_candidate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Непридатний запис не валить job: вердикт виносить останній крок evidence.
+      - name: Перевірити точний digest в ізольованому fixture
+        id: run
+        env:
+          SOURCE_SHA: ${{ needs.publish.outputs.source_sha }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          RUN_ID: ${{ inputs.olympus_run_id }}
+        run: |
+          python3 -I tools/deployment/candidate.py write-manifest --source-sha "$SOURCE_SHA" --image "$IMAGE" --digest "$DIGEST" --olympus-run-id "$RUN_ID" --out candidate.json
+          status=0
+          python3 -I tools/deployment/smoke_candidate.py --image "$IMAGE" --digest "$DIGEST" --manifest candidate.json --out smoke.json || status=$?
+          if [[ ! -s smoke.json ]]; then exit "$status"; fi
+          echo "record=$(python3 -I -c 'import json;print(json.dumps(json.load(open("smoke.json")),separators=(",",":")))')" >> "$GITHUB_OUTPUT"
+
   evidence:
     name: "Докази для Olympus"
-    needs: [publish, test]
+    needs: [publish, test, smoke]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -229,7 +265,7 @@ jobs:
           persist-credentials: false
 
       # Артефакти тут не завантажуються: job test і build могли б їх підмінити.
-      - name: Надіслати докази збірки та тестів
+      - name: Надіслати докази збірки, тестів і smoke-перевірки
         env:
           SOURCE_SHA: ${{ needs.publish.outputs.source_sha }}
           IMAGE: ${{ needs.publish.outputs.image }}
@@ -237,6 +273,7 @@ jobs:
           RUN_ID: ${{ inputs.olympus_run_id }}
           TESTS_SUMMARY: ${{ needs.test.outputs.tests }}
           OLYMPUS_EVIDENCE_URL: ${{ vars.OLYMPUS_EVIDENCE_URL }}
+          SMOKE_RECORD: ${{ needs.smoke.outputs.record }}
         run: |
           if [[ -z "$OLYMPUS_EVIDENCE_URL" ]]; then
             echo "::notice::OLYMPUS_EVIDENCE_URL не задано, докази не надсилаються"
@@ -246,3 +283,13 @@ jobs:
           printf '%s' "$TESTS_SUMMARY" > tests-summary.json
           python3 -I tools/deployment/candidate.py post-evidence --kind build --manifest candidate.json
           python3 -I tools/deployment/candidate.py post-evidence --kind tests --manifest candidate.json --results tests-summary.json
+          printf '%s' "$SMOKE_RECORD" > smoke.json
+          python3 -I tools/deployment/candidate.py post-evidence --kind smoke --manifest candidate.json --results smoke.json
+
+      - name: Відхилити непридатну smoke-перевірку
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          SMOKE_RECORD: ${{ needs.smoke.outputs.record }}
+        run: |
+          printf '%s' "$SMOKE_RECORD" > smoke.json
+          python3 -I tools/deployment/candidate.py check-smoke --results smoke.json --digest "$DIGEST"

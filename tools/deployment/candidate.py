@@ -30,6 +30,8 @@ OPERATION_KEY_RE = re.compile(
     r":[A-Za-z0-9_.-]{1,64}:[0-9]{1,6}:ci:[0-9a-f]{40}$"
 )
 TARGET = "constant-learning-production"
+TIMESTAMP_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+SMOKE_KEYS = {"status", "fixture_id", "image_digest_run", "health_status", "cleanup", "started_at", "finished_at"}
 TRX_NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 TIMEOUT_SECONDS = 30
 # Помилки мережі, протоколу та некоректних значень; їхні тексти можуть містити токен.
@@ -140,6 +142,30 @@ def _check_results(results) -> None:
         raise CandidateError("bad_results")
 
 
+def _check_smoke_record(record) -> None:
+    """Запис smoke надходить з іншого job: перевіряємо його форму."""
+    if not isinstance(record, dict) or set(record) != SMOKE_KEYS:
+        raise CandidateError("bad_results")
+
+    def matches(name, pattern):
+        return isinstance(record[name], str) and pattern.fullmatch(record[name]) is not None
+
+    if not (record["status"] in ("passed", "failed", "timeout")
+            and record["cleanup"] in ("removed", "failed")
+            and isinstance(record["fixture_id"], str) and record["fixture_id"]
+            and matches("image_digest_run", DIGEST_RE)
+            and type(record["health_status"]) is int and record["health_status"] >= 0
+            and matches("started_at", TIMESTAMP_RE) and matches("finished_at", TIMESTAMP_RE)):
+        raise CandidateError("bad_results")
+
+
+def check_smoke(record, digest: str) -> None:
+    _check_smoke_record(record)
+    if not (record["status"] == "passed" and record["cleanup"] == "removed"
+            and record["health_status"] == 200 and record["image_digest_run"] == digest):
+        raise CandidateError("smoke_not_eligible")
+
+
 def evidence_body(kind: str, manifest: dict, results: Optional[dict], olympus_run_id: str) -> dict:
     """Тіло T4; ідентичність виробника Olympus читає з OIDC-токена, а не з тіла."""
     if kind == "build":
@@ -148,6 +174,11 @@ def evidence_body(kind: str, manifest: dict, results: Optional[dict], olympus_ru
         if results is None:
             raise CandidateError("missing_results")
         _check_results(results)
+        result = results
+    elif kind == "smoke":
+        if results is None:
+            raise CandidateError("missing_results")
+        _check_smoke_record(results)
         result = results
     else:
         raise CandidateError("bad_kind")
@@ -253,6 +284,14 @@ def _post_evidence_command(args) -> None:
     post_evidence(url, id_token, body)
 
 
+def _check_smoke_command(args) -> None:
+    try:
+        record = _read_json(args.results)
+    except (OSError, ValueError):
+        raise CandidateError("bad_results") from None
+    check_smoke(record, args.digest)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Інструменти збірки кандидата.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -269,8 +308,9 @@ def _parser() -> argparse.ArgumentParser:
     command("summarize-trx", _summarize_trx_command, "--trx", "--out")
     command("write-manifest", _write_manifest_command,
             "--source-sha", "--image", "--digest", "--olympus-run-id", "--out")
+    command("check-smoke", _check_smoke_command, "--results", "--digest")
     post = command("post-evidence", _post_evidence_command, "--manifest")
-    post.add_argument("--kind", required=True, choices=("build", "tests"))
+    post.add_argument("--kind", required=True, choices=("build", "tests", "smoke"))
     post.add_argument("--results")
     return parser
 
