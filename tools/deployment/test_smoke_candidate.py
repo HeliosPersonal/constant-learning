@@ -234,9 +234,17 @@ class IsolationTests(unittest.TestCase):
         """Жодного INFISICAL_*, KUBECONFIG, --env-file, томів, портів або мережі host."""
         record, fake = run_fake()
         text = "\n".join(" ".join(call) for call in fake.calls)
-        for forbidden in ("INFISICAL", "KUBECONFIG", "--env-file", "--volume", "--publish", "--privileged"):
+        for forbidden in ("INFISICAL", "KUBECONFIG", "--env-file", "--publish", "--privileged"):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, text)
+        # Томи перевіряються лише на docker run як окремі токени: rm --volumes є очищенням, а не монтуванням.
+        mount_flags = ("-v", "--volume", "--mount")
+        for call in fake.calls:
+            if call[:1] != ["run"]:
+                continue
+            for token in call:
+                with self.subTest(call=" ".join(call), token=token):
+                    self.assertFalse(token in mount_flags or token.startswith(("--volume=", "--mount=")), token)
         for call in fake.calls:
             if "--network" in call:
                 with self.subTest(call=" ".join(call)):
