@@ -26,6 +26,7 @@ RUN = "123e4567-e89b-42d3-a456-426614174000"
 KEY = f"{RUN}:build:0:ci:{SHA}"
 IMAGE = "ghcr.io/heliospersonal/constant-learning"
 DIGEST = "sha256:" + "ab" * 32
+OTHER_DIGEST = "sha256:" + "cd" * 32
 APPROVED_REF = "refs/heads/main"
 OLYMPUS_REF = "refs/heads/olympus/build-branch"
 NOW = datetime(2026, 12, 25, 10, 30, 5, tzinfo=timezone.utc)
@@ -55,6 +56,17 @@ MANIFEST = {
     },
     "olympus_run_id": RUN,
     "built_at": "2026-12-25T10:30:05Z",
+}
+
+
+SMOKE_RECORD = {
+    "status": "passed",
+    "fixture_id": "smoke-0123456789",
+    "image_digest_run": DIGEST,
+    "health_status": 200,
+    "cleanup": "removed",
+    "started_at": "2026-12-25T10:29:00Z",
+    "finished_at": "2026-12-25T10:29:30Z",
 }
 
 
@@ -373,6 +385,70 @@ class CliTests(unittest.TestCase):
         self.assertIn("no_evidence_url", err)
         self.assertEqual(seen, [])
 
+    def test_post_evidence_smoke_uses_manifest_olympus_run_id(self):
+        """post-evidence --kind smoke шле тіло з kind smoke, результатом-записом і run id з манифесту."""
+        env = {
+            "OLYMPUS_EVIDENCE_URL": EVIDENCE_URL,
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.example.test/tok?api-version=2.0",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token-secret",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = os.path.join(tmp, "candidate.json")
+            results_path = os.path.join(tmp, "smoke.json")
+            with open(manifest_path, "w", encoding="utf-8") as handle:
+                json.dump(MANIFEST, handle)
+            with open(results_path, "w", encoding="utf-8") as handle:
+                json.dump(SMOKE_RECORD, handle)
+            code, out, err, seen = run_cli(
+                ["post-evidence", "--kind", "smoke", "--manifest", manifest_path, "--results", results_path], env
+            )
+        self.assertEqual(code, 0, err)
+        posts = [request for request in seen if request.get_method() == "POST"]
+        self.assertEqual(len(posts), 1)
+        body = json.loads(posts[0].data.decode("utf-8"))
+        self.assertEqual(body["kind"], "smoke")
+        self.assertEqual(body["olympus_run_id"], RUN)
+        self.assertEqual(body["result"], SMOKE_RECORD)
+
+    def test_check_smoke_exit_codes(self):
+        """check-smoke: 0 лише для eligible запису; незадовільний запис — smoke_not_eligible, зіпсований — bad_results."""
+        not_eligible = [
+            dict(SMOKE_RECORD, status="failed"),
+            dict(SMOKE_RECORD, status="timeout", health_status=0),
+            dict(SMOKE_RECORD, cleanup="failed"),
+            dict(SMOKE_RECORD, health_status=503),
+            dict(SMOKE_RECORD, image_digest_run=OTHER_DIGEST),
+        ]
+        malformed = [
+            {key: value for key, value in SMOKE_RECORD.items() if key != "cleanup"},
+            dict(SMOKE_RECORD, extra=1),
+            dict(SMOKE_RECORD, health_status=True),
+            dict(SMOKE_RECORD, status="passed-ish"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "smoke.json")
+
+            def check(record, digest=DIGEST):
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(record, handle)
+                return run_script(["check-smoke", "--results", path, "--digest", digest])
+
+            ok = check(SMOKE_RECORD)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            for record in not_eligible:
+                with self.subTest(record=record):
+                    result = check(record)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr.strip(), "smoke_not_eligible")
+            digest_result = check(SMOKE_RECORD, digest=OTHER_DIGEST)
+            self.assertEqual(digest_result.returncode, 2)
+            self.assertEqual(digest_result.stderr.strip(), "smoke_not_eligible")
+            for record in malformed:
+                with self.subTest(record=record):
+                    result = check(record)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr.strip(), "bad_results")
+
 
 class SummaryTests(unittest.TestCase):
     """Перетворення TRX у короткий підсумок тестів .NET."""
@@ -540,6 +616,46 @@ class EvidenceBodyTests(unittest.TestCase):
         with self.assertRaises(candidate.CandidateError) as context:
             candidate.evidence_body("deploy", MANIFEST, None, RUN)
         self.assertEqual(_code(context), "bad_kind")
+
+    def test_smoke_body_matches_olympus_shape(self):
+        """Тіло smoke містить точні поля T4, kind smoke і запис перевірки як result."""
+        body = candidate.evidence_body("smoke", MANIFEST, SMOKE_RECORD, RUN)
+        self.assertEqual(body, {
+            "schema_version": 1,
+            "target": "constant-learning-production",
+            "kind": "smoke",
+            "source_sha": SHA,
+            "image_digest": DIGEST,
+            "olympus_run_id": RUN,
+            "result": SMOKE_RECORD,
+            "observed_at": "2026-12-25T10:30:05Z",
+        })
+
+    def test_smoke_results_shape_is_enforced(self):
+        """Запис smoke має рівно сім ключів у допустимих значеннях; без запису — missing_results."""
+        with self.assertRaises(candidate.CandidateError) as context:
+            candidate.evidence_body("smoke", MANIFEST, None, RUN)
+        self.assertEqual(_code(context), "missing_results")
+        bad_records = [
+            {key: value for key, value in SMOKE_RECORD.items() if key != "cleanup"},
+            dict(SMOKE_RECORD, extra=1),
+            dict(SMOKE_RECORD, status="ok"),
+            dict(SMOKE_RECORD, status="failed-ish"),
+            dict(SMOKE_RECORD, cleanup="kept"),
+            dict(SMOKE_RECORD, fixture_id=""),
+            dict(SMOKE_RECORD, image_digest_run="sha256:abc"),
+            dict(SMOKE_RECORD, health_status=True),
+            dict(SMOKE_RECORD, health_status="200"),
+            dict(SMOKE_RECORD, health_status=-1),
+            dict(SMOKE_RECORD, started_at="2026-12-25 10:29:00"),
+            dict(SMOKE_RECORD, finished_at=None),
+            [1, 2, 3, 4, 5, 6, 7],
+        ]
+        for record in bad_records:
+            with self.subTest(record=record):
+                with self.assertRaises(candidate.CandidateError) as context:
+                    candidate.evidence_body("smoke", MANIFEST, record, RUN)
+                self.assertEqual(_code(context), "bad_results")
 
 
 class RealGitTests(unittest.TestCase):
