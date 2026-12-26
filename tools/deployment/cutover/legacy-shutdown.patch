@@ -1,0 +1,695 @@
+diff --git a/.github/workflows/ci-cd.yml b/.github/workflows/ci-cd.yml
+index 714e96b..d5bcbc0 100644
+--- a/.github/workflows/ci-cd.yml
++++ b/.github/workflows/ci-cd.yml
+@@ -1,4 +1,4 @@
+-name: Перевірки, образ і production-деплой
++name: Перевірки та образ
+ 
+ on:
+   push:
+@@ -67,35 +67,3 @@ jobs:
+           push: true
+           tags: |
+             ${{ env.DOCKER_REGISTRY }}/${{ steps.owner.outputs.owner_lc }}/constant-learning:${{ env.IMAGE_TAG }}
+-
+-  deploy-production:
+-    name: Розгорнути production
+-    needs: build-and-push
+-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+-    runs-on:
+-      group: HeliosRunners
+-      labels: [self-hosted, Linux, X64]
+-    environment: production
+-    timeout-minutes: 15
+-    permissions:
+-      contents: read
+-    concurrency:
+-      group: constant-learning-production
+-      cancel-in-progress: false
+-    steps:
+-      - name: Отримати перевірений коміт
+-        uses: actions/checkout@v7
+-        with:
+-          ref: ${{ github.sha }}
+-          persist-credentials: false
+-      - name: Застосувати образ і перевірити здоров’я
+-        env:
+-          GH_TOKEN: ${{ github.token }}
+-          DEPLOY_IMAGE: ${{ needs.build-and-push.outputs.image }}
+-          DEPLOY_DIGEST: ${{ needs.build-and-push.outputs.digest }}
+-          PUBLIC_HOST: ${{ vars.PUBLIC_HOST }}
+-          KUBECONFIG_BASE64: ${{ secrets.KUBECONFIG }}
+-          INFISICAL_CLIENT_ID: ${{ secrets.INFISICAL_CLIENT_ID }}
+-          INFISICAL_CLIENT_SECRET: ${{ secrets.INFISICAL_CLIENT_SECRET }}
+-          INFISICAL_PROJECT_ID: ${{ secrets.INFISICAL_PROJECT_ID }}
+-        run: python3 -u tools/deployment/deploy.py
+diff --git a/README.md b/README.md
+index e640f36..fe59c61 100644
+--- a/README.md
++++ b/README.md
+@@ -113,7 +113,7 @@ sequenceDiagram
+ | `Telegram__MiniAppUrl` | Публічна адреса Mini App. |
+ | `ConnectionStrings__DefaultConnection` | Рядок підключення до PostgreSQL. |
+ 
+-Production-конфігурація, секрети та порядок деплою — в [документі про деплой](docs/deployment.md).
++Push у `main` лише перевіряє код і збирає образ. Production-деплой виконується окремо після схвалення власника; порядок і конфігурацію описує [документ про деплой](docs/deployment.md).
+ 
+ ## Структура репозиторію
+ 
+@@ -140,7 +140,7 @@ k8s/, tools/, tests/         Маніфести, інструменти, нав
+ 
+ | Документ | Про що |
+ |---|---|
+-| [Деплой](docs/deployment.md) | Автоматичний production через GitHub Actions, Helios і Infisical, rollback |
++| [Деплой](docs/deployment.md) | Збірка образу, кандидат, схвалений деплой у Helios, Infisical і rollback |
+ | [PRD персонального тренера](docs/features/personal-trainer-mvp/PRD.md) | Вимоги, критерії приймання, KPI |
+ | [Скидання прогресу (заплановано)](docs/features/reset-progress/PRD.md) | Кнопка в налаштуваннях стирає навчальний прогрес і лишає налаштування; [трекер задач](docs/features/reset-progress/tasks/tracker.md) |
+ | [Додаткові дії після плану (заплановано)](docs/features/unlimited-learning/PRD.md) | «Ще одне слово» і «Потренувати вивчені» після виконання плану дня; [трекер задач](docs/features/unlimited-learning/tasks/tracker.md) |
+diff --git a/docs/deployment.md b/docs/deployment.md
+index ebf8bf4..7a0bf37 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -1,33 +1,36 @@
+-# Автоматичний production-деплой
++# Production-деплой
+ 
+-Репозиторій `HeliosPersonal/constant-learning`, середовище GitHub `production`, namespace Helios `apps-production`. [Workflow](../.github/workflows/ci-cd.yml) після backend-тестів публікує GHCR-образ за commit SHA й розгортає його точний digest. Frontend і E2E перевіряються лише локально за [інструкцією Mini App](../ConstantLearning.MiniApp/README.md).
++Репозиторій `HeliosPersonal/constant-learning`, namespace Helios `apps-production`. Push у `main` лише перевіряє код і збирає образ: [workflow](../.github/workflows/ci-cd.yml) після backend-тестів публікує GHCR-образ за commit SHA і нічого не розгортає. У production потрапляє лише схвалений власником digest кандидата, без перезбирання. Frontend і E2E перевіряються лише локально за [інструкцією Mini App](../ConstantLearning.MiniApp/README.md).
+ 
+-Конфігурація відповідає схемі WiseWizard: **Repository secrets → bootstrap credentials у Kubernetes → Infisical SDK у застосунку**. Прикладні секрети завантажуються під час старту; GitHub не передає рядок підключення або токен Telegram у Pod.
++Зупинку rollout, відновлення та припущення переходу описує [runbook переходу](../tools/deployment/cutover/README.md).
+ 
+ ```mermaid
+ flowchart LR
+     M[Push main] --> T[Backend build і тести]
+-    T --> I[GHCR: commit SHA і digest]
+-    I --> D[Production job: concurrency lock і перевірка SHA]
+-    G[Repository secrets: Infisical identity] --> K[Kubernetes bootstrap Secret]
+-    D --> K
+-    K --> A[Один Pod: завантаження Infisical]
++    T --> I[GHCR: образ commit SHA]
++    C[Candidate build: запуск Olympus] --> S[Тести, образ і smoke точного digest]
++    S --> O[Схвалення власника в Olympus]
++    O --> H[Helios: olympus-deploy.yml]
++    H --> A[Один Pod: завантаження Infisical]
+     F[Infisical production /app] --> A
+     A --> R[Міграції, rollout, HTTPS health]
+ ```
+ 
+-## GitHub: Repository secrets
++## Кандидат і перевірка образу
+ 
+-У Settings → Secrets and variables → Actions → **Repository secrets** потрібні:
++[Candidate build](../.github/workflows/candidate-build.yml) запускається лише через `workflow_dispatch` із зафіксованим `source_sha`, ідентифікатором run та ключем операції Olympus. Він проганяє тести, збирає образ один раз, на `main` публікує його з тегом `candidate-<source_sha>` і перевіряє саме цей digest в [ізольованому smoke-fixture](../tools/deployment/smoke_candidate.py) без production-даних і credentials. Результати збірки, тестів і smoke надсилаються в Olympus. Відсутній або невдалий доказ блокує схвалення. Образ, зібраний на push у `main`, кандидатом не є.
+ 
+-| Назва | Значення |
+-|---|---|
+-| `INFISICAL_CLIENT_ID` | Client ID machine identity з Universal Auth для проєкту constant-learning. |
+-| `INFISICAL_CLIENT_SECRET` | Client secret цієї identity. |
+-| `INFISICAL_PROJECT_ID` | Project ID constant-learning у Infisical. |
+-| `KUBECONFIG` | Необов’язковий base64 kubeconfig Helios. Якщо відсутній, використовується наявний `~/.kube/config` runner, як у WiseWizard. |
++Package `ghcr.io/heliospersonal/constant-learning` має бути **Public**: Kubernetes завантажує точний digest анонімно, без pull Secret. Видимість налаштовується на сторінці конкретного package → Package settings → Change visibility.
++
++## Схвалений деплой
++
++Після окремого схвалення власника Olympus запускає `olympus-deploy.yml` у репозиторії `HeliosPersonal/infrastructure-helios` з `target`, `image_digest`, `source_sha` та `approval_id`. Workflow перевіряє входи й маніфести цього репозиторію, одноразово використовує схвалення, застосовує точний digest, чекає rollout і перевіряє публічний HTTPS `/api/telegram/health`, потім звітує в Olympus. Деплої одного target серіалізуються. Повторний деплой потребує нового кандидата й нового схвалення.
+ 
+-`GITHUB_TOKEN` для публікації образу GitHub надає автоматично. Package `ghcr.io/heliospersonal/constant-learning` має бути **Public**: Kubernetes завантажує точний digest анонімно, без pull Secret або додаткових токенів. У GitHub відкрити сторінку конкретного package → Package settings → Change visibility → Public. Загальний дозвіл організації на Public packages не змінює видимість конкретного package. Якщо package ще немає, він з’явиться після першої публікації; змінити його видимість і повторити невдалий деплой актуального SHA. `ARM_*`, `PG_PASSWORD`, `DOCKERHUB_*`, прикладні `CONNECTIONSTRINGS__*`, `TELEGRAM__*` у Repository secrets цей workflow не читає. При старті застосунок виконує MigrateAsync: користувач із правом CREATEDB (як наявний postgres у Helios) може автоматично створити відсутню прикладну БД. Окремі Terraform-ресурси для цього не потрібні. `INFISICAL_*` залишаються в Repository secrets; перенесення до Environment secrets не потрібне.
++Одна репліка, `Recreate`, порт `8888`, Service `ClusterIP`: оновлення має вікно недоступності. При старті застосунок виконує MigrateAsync. Після деплою оператор перевіряє Mini App, `/start`, webhook і навчальний сценарій за [операційною інструкцією](features/personal-trainer-mvp/pilot-runbook.md). Health підтверджує HTTP-процес, але не повний сценарій або backup.
++
++## Конфігурація застосунку
++
++**Kubernetes Secret `constant-learning-infisical` у `apps-production` → Infisical SDK у застосунку.** Secret із bootstrap credentials machine identity вже існує в кластері; деплой його не створює й не змінює. Відтворює та ротує цей Secret лише власник вручну, після чого перезапускає Pod. Прикладні секрети Pod завантажує з Infisical під час старту; GitHub не передає рядок підключення або токен Telegram.
+ 
+ ## Infisical: прикладна конфігурація
+ 
+@@ -45,31 +48,17 @@ flowchart LR
+ 
+ [Bootstrap конфігурації](../ConstantLearning/Configuration/InfisicalConfigurationExtensions.cs) виконується до реєстрації БД і Telegram. У Kubernetes встановлено `INFISICAL_REQUIRED=true`: відсутність credentials, обов’язкових віддалених ключів або невідповідність Telegram URL до `PUBLIC_HOST` зупиняє старт. Помилка SDK приховується без server response або credentials. Локально без credentials Infisical не викликається; частково задані credentials спричиняють помилку. Секрети читаються при старті, для їх оновлення потрібен новий запуск Pod.
+ 
+-## Runner, hostname і доступ Kubernetes
+-
+-У групі `HeliosRunners` організації дозволити репозиторій constant-learning. [Workflow](../.github/workflows/ci-cd.yml) вибирає цю групу з labels `self-hosted`, `Linux`, `X64`, як у наявного `k3s-01`; окремий runner і label `constant-learning-deploy` більше не потрібні. Потрібні Python 3.10+, kubectl із Kustomize, підтримуваний Actions runner і мережевий доступ до GitHub, Helios API та зовнішнього HTTPS. Pod повинен мати доступ до EU Infisical і Telegram.
+-
+-Створити GitHub environment `production`, дозволити лише protected branch `main`. Це відмітка середовища й обмеження deployment, секрети залишаються repository-level. Для автоматичного запуску без ручного підтвердження не додавати required reviewers середовища. [PR workflow](../.github/workflows/backend-tests.yml) працює на GitHub-hosted runner, не містить посилань на secrets і не звертається до кластера. Repository secrets технічно доступні workflow цього репозиторію: зміни workflows потребують review, а PR workflows не повинні передавати secrets у виконання.
+-
+-У **Repository variables** налаштувати `PUBLIC_HOST` — погоджений вільний hostname без схеми, порту та шляху. Погоджене значення — `constant-learning.devoverflow.org`, яке покриває наявний wildcard-сертифікат. Для цього hostname налаштувати Cloudflare DNS/Tunnel та BotFather. Чинний remotely managed Tunnel використовує `https://ingress-nginx-controller.ingress.svc.cluster.local:443`, Origin Server Name `devoverflow.org`, перевірку сертифіката ввімкнено. Локальний HTTP ConfigMap не описує ефективного маршруту.
+-
+-[Production Ingress](../k8s/overlays/production/ingress.yaml) використовує nginx і спільний TLS Secret `cloudflare-origin`, який Terraform Overflow копіює в `apps-production`. Pipeline лише перевіряє наявність цього Secret. Namespace повинен існувати. Kubeconfig потребує get namespace, Pod і TLS Secret; get/apply Deployment, Service, Ingress і прикладного bootstrap Secret. Pipeline створює тільки `constant-learning-infisical`; старі `constant-learning-db` / `constant-learning-telegram` не використовуються й автоматично не видаляються. Спільний `infisical-creds` WiseWizard не змінюється. [Staging overlay](../k8s/overlays/staging/kustomization.yaml) — окремий шаблон без автоматичного деплою, з Infisical slug `staging`.
+-
+-## Увімкнення та перевірка
+-
+-Кожен push у `main`, включно з мерджем PR, автоматично запускає деплой після успішних backend-тестів і публікації образу. Окремого флага ввімкнення немає. До мерджу потрібно заповнити Repository secrets, Infisical і `PUBLIC_HOST`, дозволити runner та підготувати Cloudflare hostname. `workflow_dispatch` не додано.
+-
+-Concurrency `constant-learning-production` із `cancel-in-progress: false` серіалізує весь деплой. [Сценарій](../tools/deployment/deploy.py) перевіряє поточний SHA main перед підготовкою та перед першою зміною кластера; annotation `constant-learning.github.io/run-number` не дозволяє старому запуску перезаписати новіший реліз навіть після force push. Секретні файли створюються лише у приватному тимчасовому каталозі, прибираються після завершення й не потрапляють до артефактів або логів.
++## Hostname і Kubernetes
+ 
+-Одна репліка, `Recreate`, порт `8888`, Service `ClusterIP`. Оновлення має вікно недоступності; startup probe дає 450 секунд на старт. Після застосування digest очікується rollout до 8 хвилин, перевіряється образ Deployment та публічний HTTPS `/api/telegram/health`: HTTP 200 і JSON `status=healthy`. Job обмежений 15 хвилинами. Помилка завершує workflow невдало; діагностика містить тільки стан Deployment/Pod без env, Secret, application logs і довільних повідомлень API.
++Hostname — `constant-learning.devoverflow.org` (repository variable `PUBLIC_HOST`, без схеми, порту та шляху), його покриває наявний wildcard-сертифікат. Чинний remotely managed Cloudflare Tunnel використовує `https://ingress-nginx-controller.ingress.svc.cluster.local:443`, Origin Server Name `devoverflow.org`, перевірку сертифіката ввімкнено. Локальний HTTP ConfigMap не описує ефективного маршруту.
+ 
+-У Actions summary збережені попередній і новий образи. Після першого запуску оператор перевіряє Mini App, `/start`, webhook і навчальний сценарій за [операційною інструкцією](features/personal-trainer-mvp/pilot-runbook.md). Health підтверджує HTTP-процес, але не повний сценарій або backup.
++[Production Ingress](../k8s/overlays/production/ingress.yaml) використовує nginx і спільний TLS Secret `cloudflare-origin`, який Terraform Overflow копіює в `apps-production`. Pod повинен мати доступ до EU Infisical і Telegram. [Staging overlay](../k8s/overlays/staging/kustomization.yaml) — окремий шаблон без автоматичного деплою, з Infisical slug `staging`. [PR workflow](../.github/workflows/backend-tests.yml) працює на GitHub-hosted runner, не містить посилань на secrets і не звертається до кластера.
+ 
+ ## Rollback
+ 
+-Тимчасово вимкнути цей workflow через GitHub Actions, дочекатися завершення вже запущених/очікуваних jobs, узгодити ручні операції. Вимкнення workflow не завершує вже запущені jobs; ручний kubectl не захищений Actions concurrency. Взяти попередній digest із summary та перевірити сумісність коду, схеми БД і конфігурації Infisical. Старі образи до інтеграції Infisical потребують старих прикладних Secret і envFrom; простого set image для переходу між цими схемами недостатньо.
++Автоматичного rollback немає. Щоб зупинити rollout, виконати кроки з [runbook переходу](../tools/deployment/cutover/README.md). Повернення попереднього образу — лише break-glass rollback власника за `docs/runbooks/constant-learning-break-glass-rollback.md` у `HeliosPersonal/infrastructure-helios`. Цей файл ще не існує: його створює T14. До того власник використовує кроки нижче.
+ 
+-Для сумісного образу з підтримкою Infisical:
++Спочатку зупинити rollout. Взяти попередній digest із журналу релізу та перевірити сумісність коду, схеми БД і конфігурації Infisical. Ручний kubectl не захищений concurrency workflow. Для сумісного образу з підтримкою Infisical:
+ 
+ ```bash
+ : "${PREVIOUS_IMAGE:?}" "${PUBLIC_HOST:?}"
+@@ -78,15 +67,16 @@ kubectl -n apps-production rollout status deployment/constant-learning --timeout
+ curl --fail --max-time 10 "https://${PUBLIC_HOST}/api/telegram/health"
+ ```
+ 
+-Образ не відкочує EF-міграції, імпорт, секрети Infisical або webhook. Не знижувати annotation номера запуску; до повторного ввімкнення виправити main. Автоматичного rollback БД немає. Блокери [T43](features/personal-trainer-mvp/tasks/T43-retire-group-code.md) / [T44](features/personal-trainer-mvp/tasks/T44-migrate-drop-group-model.md) збережено: потрібні перевірена позакластерна копія та успішне відновлення в окрему БД за [інструкцією recovery](features/personal-trainer-mvp/pilot-runbook.md#резервні-копії).
++Образ не відкочує EF-міграції, імпорт, секрети Infisical або webhook; автоматичного rollback БД немає. Старі образи до інтеграції Infisical потребують старих прикладних Secret і envFrom: простого set image недостатньо. Блокери [T43](features/personal-trainer-mvp/tasks/T43-retire-group-code.md) / [T44](features/personal-trainer-mvp/tasks/T44-migrate-drop-group-model.md) збережено: потрібні перевірена позакластерна копія та успішне відновлення в окрему БД за [інструкцією recovery](features/personal-trainer-mvp/pilot-runbook.md#резервні-копії).
+ 
+ ## Локальні перевірки
+ 
+ ```bash
+-python -m unittest discover -s tools/deployment -p test_deploy.py -v
++python -m unittest discover -s tools/deployment -p 'test_candidate*.py' -v
++python -m unittest discover -s tools/deployment -p test_smoke_candidate.py -v
+ dotnet test ConstantLearning.Tests/ConstantLearning.Tests.csproj --configuration Release --filter FullyQualifiedName~InfisicalConfigurationTests
+ kubectl kustomize k8s/overlays/production
+ python tools/docs/check_links.py
+ ```
+ 
+-Тести конфігурації використовують фіктивний loader, без викликів Infisical. Deployment-тести рендерять справжній Kustomize з фіктивними credentials; реального деплою немає. Workflow перевіряється `actionlint`, маніфести — `kubeconform`.
++Тести конфігурації використовують фіктивний loader, без викликів Infisical. Workflow перевіряється `actionlint`, маніфести — `kubeconform`.
+diff --git a/docs/features/personal-trainer-mvp/pilot-runbook.md b/docs/features/personal-trainer-mvp/pilot-runbook.md
+index 5c7402c..66459a5 100644
+--- a/docs/features/personal-trainer-mvp/pilot-runbook.md
++++ b/docs/features/personal-trainer-mvp/pilot-runbook.md
+@@ -6,7 +6,7 @@
+ 
+ Docker збирається з кореня репозиторію: Node 22 пакує Mini App у `wwwroot`, .NET 10 публікує API зі статичними файлами. Runtime `aspnet:10.0-noble` містить ICU й системну tzdata; застосунок працює без прав root на порту `8888`. У Kubernetes — `replicas: 1` і `Recreate`, тому під час оновлення є коротке вікно недоступності. Друга репліка не підтримується цим пілотом.
+ 
+-CI для pull request збирає бекенд і виконує unit, integration та contract тести; Docker обов'язковий, відсутність Docker у CI спричиняє падіння PostgreSQL-тестів. Push у `main` повторює ці перевірки та публікує образ із тегом commit SHA. Після одноразового налаштування й увімкнення автоматизації CI розгортає production за digest; порядок, поточні обмеження доступу runner і rollback описує [інструкція деплою](../../deployment.md). Перевірки типів, lint, unit і E2E фронтенду виконуються локально; Docker лише генерує токени теми й запускає Vite build.
++CI для pull request збирає бекенд і виконує unit, integration та contract тести; Docker обов'язковий, відсутність Docker у CI спричиняє падіння PostgreSQL-тестів. Push у `main` повторює ці перевірки та публікує образ із тегом commit SHA. Push у `main` нічого не розгортає: production отримує лише схвалений власником digest кандидата через захищений workflow Helios; порядок і rollback описує [інструкція деплою](../../deployment.md). Перевірки типів, lint, unit і E2E фронтенду виконуються локально; Docker лише генерує токени теми й запускає Vite build.
+ 
+ Наведені нижче резервування, зовнішній моніторинг, контакт для видалення й пробне відновлення — операції, які власник повинен налаштувати й зафіксувати **до пілоту**. Наявність цього документа не означає, що вони вже активні. Локальна перевірка не підтверджує доступність зовнішнього HTTPS, реєстрацію webhook чи production-БД.
+ 
+@@ -27,7 +27,7 @@ kubectl kustomize k8s/overlays/staging
+ ## Підготовка релізу
+ 
+ 1. Зберегти SHA попереднього й нового образів та застосовані маніфести в журналі релізу. Використовувати незмінний SHA, а не `latest`.
+-2. У Infisical `production` → `/app` налаштувати `CONNECTIONSTRINGS__CONSTANT_LEARNING`, `TELEGRAM__BOTTOKEN`, `TELEGRAM__WEBHOOKURL`, `TELEGRAM__SECRETTOKEN` і `TELEGRAM__MINIAPPURL` за [інструкцією деплою](../../deployment.md). Bootstrap credentials machine identity залишаються в Repository secrets. Застосунок читає конфігурацію через SDK при старті. За [T32](tasks/T32-bot-webhook.md), webhook secret — окреме випадкове значення з 1–256 символів `A-Z`, `a-z`, `0-9`, `_`, `-`; сервер передає його в `SetWebhook` і перевіряє заголовок `X-Telegram-Bot-Api-Secret-Token`. Не комітити секрети й не копіювати їх у журнал операцій.
++2. У Infisical `production` → `/app` налаштувати `CONNECTIONSTRINGS__CONSTANT_LEARNING`, `TELEGRAM__BOTTOKEN`, `TELEGRAM__WEBHOOKURL`, `TELEGRAM__SECRETTOKEN` і `TELEGRAM__MINIAPPURL` за [інструкцією деплою](../../deployment.md). Bootstrap credentials machine identity уже зберігаються в Kubernetes Secret `constant-learning-infisical` (namespace `apps-production`); GitHub їх під час деплою не передає. Застосунок читає конфігурацію через SDK при старті. За [T32](tasks/T32-bot-webhook.md), webhook secret — окреме випадкове значення з 1–256 символів `A-Z`, `a-z`, `0-9`, `_`, `-`; сервер передає його в `SetWebhook` і перевіряє заголовок `X-Telegram-Bot-Api-Secret-Token`. Не комітити секрети й не копіювати їх у журнал операцій.
+ 3. Перевірити render production: probes `GET /api/telegram/health`, порт `8888`, bootstrap Secret `constant-learning-infisical`, одна репліка та `Recreate`. HTTPS Mini App і webhook повинні збігатися з `PUBLIC_HOST` у [налаштуваннях деплою](../../deployment.md).
+ 4. До першого пілоту виконати локальні перевірки Mini App за [T34](tasks/T34-miniapp-skeleton.md), один Telegram smoke за [T46](tasks/T46-e2e-critical-flows.md) та навантажувальну перевірку за [T49](tasks/T49-load-test.md). Зафіксувати результат, не приписувати контейнерному smoke ці перевірки.
+ 5. Перед [T44](tasks/T44-migrate-drop-group-model.md) обов'язково виконати пробне відновлення, описане нижче. Наявний код групової моделі й автоматичні міграції ще можуть бути присутні; цей документ не засвідчує завершення [T43](tasks/T43-retire-group-code.md) або [T44](tasks/T44-migrate-drop-group-model.md).
+diff --git a/tests/delivery/legacy-files.json b/tests/delivery/legacy-files.json
+index 6f10191..6694680 100644
+--- a/tests/delivery/legacy-files.json
++++ b/tests/delivery/legacy-files.json
+@@ -1,12 +1,18 @@
+ {
+   "base": "64921a1ea235ef22885e7dd922d87205abd05ea7",
+   "sha256": {
+-    ".github/workflows/ci-cd.yml": "4cab943e33648d0f033dc1e1d52a803d64d0f3e2c37202fd318628bc0e55c0c7",
+     ".github/workflows/backend-tests.yml": "099150dbcd19b60bb2c75241a5a7c417a6fbd9884f0ad95de370fcb4f27d423f",
+     ".github/workflows/load-report-artifact.yml": "a6287fab4dd2774b27a1d9aa1cde3cd2cb7f14e20b72a79f14487465b1c60c4e",
+-    "tools/deployment/deploy.py": "85ad3b0969282cda731ea0f63c17a74757f5e6bc102e51a08558a22620e47a11",
+-    "tools/deployment/test_deploy.py": "86d1b9ee1fbdc809dc8adf2edfd47c6364cb23f24cff3b0de576c1e488242565",
+     "k8s/base/deployment.yaml": "1c359a9f2b9d62084d2406ceb73eb227ef5191ac0b90f9975025cd9be7aa78ea",
+     "k8s/overlays/production/ingress.yaml": "157f34ad0776f605cbb34574aab4242eae86c49a64550b4419896ba39db8924c"
++  },
++  "cutover": {
++    "removed": [
++      "tools/deployment/deploy.py",
++      "tools/deployment/test_deploy.py"
++    ],
++    "changed": {
++      ".github/workflows/ci-cd.yml": "b13fb91c0ff9111cb287fd6f506ddf762aa07f39fae6b0af3d7ba73bd4795597"
++    }
+   }
+ }
+diff --git a/tests/delivery/test_legacy_files.py b/tests/delivery/test_legacy_files.py
+index b582507..1cbfc88 100644
+--- a/tests/delivery/test_legacy_files.py
++++ b/tests/delivery/test_legacy_files.py
+@@ -10,14 +10,13 @@ import unittest
+ ROOT = Path(__file__).resolve().parents[2]
+ FIXTURE = ROOT / "tests" / "delivery" / "legacy-files.json"
+ EXPECTED_PATHS = {
+-    ".github/workflows/ci-cd.yml",
+     ".github/workflows/backend-tests.yml",
+     ".github/workflows/load-report-artifact.yml",
+-    "tools/deployment/deploy.py",
+-    "tools/deployment/test_deploy.py",
+     "k8s/base/deployment.yaml",
+     "k8s/overlays/production/ingress.yaml",
+ }
++REMOVED_PATHS = ["tools/deployment/deploy.py", "tools/deployment/test_deploy.py"]
++CHANGED_PATHS = {".github/workflows/ci-cd.yml"}
+ 
+ 
+ class LegacyFilesTests(unittest.TestCase):
+@@ -41,6 +40,18 @@ class LegacyFilesTests(unittest.TestCase):
+                 self.assertEqual(hashlib.sha256(shown.stdout).hexdigest(), expected)
+                 self.assertEqual(working, shown.stdout)
+ 
++    def test_cutover_removed_and_changed_files(self):
++        """Після cutover скрипти деплою відсутні, а змінений workflow має записаний хеш."""
++        cutover = self.fixture["cutover"]
++        self.assertEqual(cutover["removed"], REMOVED_PATHS)
++        for path in REMOVED_PATHS:
++            with self.subTest(path=path):
++                self.assertFalse((ROOT / path).exists())
++        self.assertEqual(set(cutover["changed"]), CHANGED_PATHS)
++        for path, expected in sorted(cutover["changed"].items()):
++            with self.subTest(path=path):
++                self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), expected)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tools/deployment/deploy.py b/tools/deployment/deploy.py
+deleted file mode 100644
+index bd38c68..0000000
+--- a/tools/deployment/deploy.py
++++ /dev/null
+@@ -1,226 +0,0 @@
+-"""Production-деплой перевіреного main; викликається лише захищеним Actions job."""
+-
+-import base64
+-import json
+-import os
+-from pathlib import Path
+-import re
+-import shutil
+-import subprocess
+-import sys
+-import tempfile
+-import time
+-import urllib.request
+-
+-
+-NAMESPACE = "apps-production"
+-APP = "constant-learning"
+-ANNOTATION = "constant-learning.github.io/"
+-ROOT = Path(__file__).resolve().parents[2]
+-
+-
+-class DeploymentError(Exception):
+-    pass
+-
+-
+-def required(name):
+-    value = os.environ.get(name, "")
+-    if not value.strip():
+-        raise DeploymentError(f"Не налаштовано {name}.")
+-    return value
+-
+-
+-def command(args, timeout=60):
+-    try:
+-        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+-    except (OSError, subprocess.TimeoutExpired):
+-        raise DeploymentError(f"Не вдалося виконати {args[0]} або вичерпано timeout.") from None
+-    if result.returncode:
+-        # stderr kubectl може містити маніфест або дані API; не публікуємо його.
+-        operation = args[3] if args[1] == "--namespace" else args[1]
+-        raise DeploymentError(f"Команда {args[0]} {operation} завершилася помилкою.")
+-    return result.stdout
+-
+-
+-def kubectl(*args, timeout=60):
+-    return command(["kubectl", "--namespace", NAMESPACE, *args], timeout)
+-
+-
+-def github_main():
+-    repository = required("GITHUB_REPOSITORY")
+-    request = urllib.request.Request(
+-        f"https://api.github.com/repos/{repository}/git/ref/heads/main",
+-        headers={"Authorization": f"Bearer {required('GH_TOKEN')}",
+-                 "Accept": "application/vnd.github+json"},
+-    )
+-    try:
+-        with urllib.request.urlopen(request, timeout=20) as response:
+-            return json.load(response)["object"]["sha"]
+-    except Exception:
+-        raise DeploymentError("Не вдалося перевірити поточний SHA main через GitHub API.") from None
+-
+-
+-def is_current(sha, run_number, previous):
+-    deployed_run = previous.get("metadata", {}).get("annotations", {}).get(ANNOTATION + "run-number", "0")
+-    try:
+-        return github_main() == sha and int(deployed_run) <= run_number
+-    except ValueError:
+-        raise DeploymentError("Некоректний номер попереднього деплою; потрібна перевірка оператора.") from None
+-
+-
+-def settings():
+-    if required("GITHUB_EVENT_NAME") != "push" or required("GITHUB_REF") != "refs/heads/main":
+-        raise DeploymentError("Деплой дозволено лише для push main.")
+-    sha = required("GITHUB_SHA")
+-    digest = required("DEPLOY_DIGEST")
+-    image = required("DEPLOY_IMAGE")
+-    host = required("PUBLIC_HOST")
+-    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+-        raise DeploymentError("Некоректний SHA коміту або digest образу.")
+-    expected_image = "ghcr.io/" + required("GITHUB_REPOSITORY").lower()
+-    if image != expected_image:
+-        raise DeploymentError("Образ не належить цьому репозиторію.")
+-    if len(host) > 253 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host) or "." not in host:
+-        raise DeploymentError("PUBLIC_HOST має бути DNS-іменем без схеми, порту або шляху.")
+-    return sha, int(required("GITHUB_RUN_NUMBER")), image + "@" + digest, host
+-
+-
+-def secret(name, values, kind="Opaque"):
+-    return {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": NAMESPACE},
+-            "type": kind, "data": {key: base64.b64encode(value.encode()).decode() for key, value in values.items()}}
+-
+-
+-def prepare(directory, image, host, sha, run_number):
+-    encoded = os.environ.get("KUBECONFIG_BASE64", "").strip()
+-    if encoded:
+-        config = directory / "kubeconfig"
+-        try:
+-            config.write_bytes(base64.b64decode("".join(encoded.split()), validate=True))
+-        except ValueError:
+-            raise DeploymentError("KUBECONFIG має містити валідний base64.") from None
+-        config.chmod(0o600)
+-    else:
+-        config = Path.home() / ".kube/config"
+-        if not config.is_file():
+-            raise DeploymentError("Немає KUBECONFIG secret або ~/.kube/config на runner Helios.")
+-    os.environ["KUBECONFIG"] = str(config)
+-
+-    secrets = [
+-        secret(APP + "-infisical", {name: required(name) for name in
+-               ["INFISICAL_CLIENT_ID", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID"]}),
+-    ]
+-    secret_file = directory / "secrets.json"
+-    secret_file.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": secrets}), encoding="utf-8")
+-    secret_file.chmod(0o600)
+-
+-    shutil.copytree(ROOT / "k8s", directory / "k8s")
+-    deployment = directory / "k8s/base/deployment.yaml"
+-    deployment.write_text(deployment.read_text(encoding="utf-8").replace("PUBLIC_HOST_REPLACED_BY_CICD", host), encoding="utf-8")
+-    overlay = directory / "k8s/overlays/production"
+-    ingress = overlay / "ingress.yaml"
+-    ingress.write_text(ingress.read_text(encoding="utf-8").replace("PUBLIC_HOST_REPLACED_BY_CICD", host), encoding="utf-8")
+-    kustomization = overlay / "kustomization.yaml"
+-    with kustomization.open("a", encoding="utf-8") as stream:
+-        stream.write(f"\nimages:\n  - name: ghcr.io/GITHUB_USERNAME/constant-learning\n"
+-                     f"    newName: {image.split('@')[0]}\n    digest: {image.split('@')[1]}\n"
+-                     f"commonAnnotations:\n  {ANNOTATION}commit: '{sha}'\n"
+-                     f"  {ANNOTATION}run-number: '{run_number}'\n")
+-    rendered = command(["kubectl", "kustomize", str(overlay)])
+-    if "REPLACED_BY" in rendered or "GITHUB_USERNAME" in rendered or image not in rendered:
+-        raise DeploymentError("У маніфестах залишилися заповнювачі або відсутній digest.")
+-    manifests = directory / "manifests.yaml"
+-    manifests.write_text(rendered, encoding="utf-8")
+-    return secret_file, manifests
+-
+-
+-def health(host, attempts=12):
+-    for attempt in range(attempts):
+-        try:
+-            # Cloudflare блокує типовий User-Agent Python-urllib (403), тому задаємо власний.
+-            request = urllib.request.Request(f"https://{host}/api/telegram/health",
+-                                             headers={"Cache-Control": "no-cache",
+-                                                      "User-Agent": "constant-learning-deploy/1.0"})
+-            with urllib.request.urlopen(request, timeout=10) as response:
+-                if (response.status == 200 and response.geturl() == request.full_url
+-                        and json.load(response).get("status") == "healthy"):
+-                    return
+-        except Exception:
+-            pass
+-        if attempt + 1 < attempts:
+-            time.sleep(5)
+-    raise DeploymentError("Зовнішня HTTPS-перевірка здоров’я не пройшла.")
+-
+-
+-def diagnostics():
+-    # Лише стан і стандартні причини: без env, Secret, журналів та повідомлень API.
+-    try:
+-        deployment = json.loads(kubectl("get", "deployment", APP, "-o", "json"))
+-        status = deployment.get("status", {})
+-        print(json.dumps({"deployment": APP, "updated": status.get("updatedReplicas", 0),
+-                          "available": status.get("availableReplicas", 0),
+-                          "conditions": [{key: condition.get(key) for key in ["type", "status", "reason"]}
+-                                         for condition in status.get("conditions", [])]}, ensure_ascii=False))
+-        pods = json.loads(kubectl("get", "pods", "-l", "app=" + APP, "-o", "json"))
+-        for pod in pods["items"]:
+-            states = []
+-            for container in pod.get("status", {}).get("containerStatuses", []):
+-                state = container.get("state", {})
+-                states.append({"ready": container["ready"], "restarts": container["restartCount"],
+-                               "state": list(state), "reason": next(iter(state.values()), {}).get("reason")})
+-            print(json.dumps({"pod": pod["metadata"]["name"], "phase": pod.get("status", {}).get("phase"),
+-                              "containers": states}, ensure_ascii=False))
+-    except Exception:
+-        print("Діагностика Pod недоступна; перевірте доступ Kubernetes.")
+-
+-
+-def deploy():
+-    sha, run_number, image, host = settings()
+-    if github_main() != sha:
+-        print("Пропущено застарілий SHA: main уже змінився.")
+-        return
+-    with tempfile.TemporaryDirectory(prefix="constant-learning-", dir=os.environ.get("RUNNER_TEMP")) as temporary:
+-        directory = Path(temporary)
+-        secret_file, manifests = prepare(directory, image, host, sha, run_number)
+-        kubectl("get", "namespace", NAMESPACE)
+-        kubectl("get", "secret", "cloudflare-origin", "-o", "name")
+-        previous_json = kubectl("get", "deployment", APP, "--ignore-not-found", "-o", "json")
+-        previous = json.loads(previous_json) if previous_json.strip() else {}
+-        previous_images = [c["image"] for c in previous.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])]
+-        # Повторна перевірка під concurrency lock безпосередньо перед першою зміною кластера.
+-        if not is_current(sha, run_number, previous):
+-            print("Пропущено застарілий запуск; новіший реліз не змінено.")
+-            return
+-        summary = f"### Production\n\nКоміт: `{sha}`\n\nПопередні образи: `{', '.join(previous_images) or 'відсутні'}`\n\nНовий образ: `{image}`\n"
+-        if os.environ.get("GITHUB_STEP_SUMMARY"):
+-            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+-                stream.write(summary)
+-        try:
+-            print("Застосування прикладних секретів.")
+-            kubectl("apply", "--server-side", "--field-manager=constant-learning-deploy", "-f", str(secret_file))
+-            print("Застосування Deployment, Service та Ingress.")
+-            kubectl("apply", "-f", str(manifests))
+-            print("Очікування rollout (8 хвилин).")
+-            kubectl("rollout", "status", "deployment/" + APP, "--timeout=8m", timeout=500)
+-            actual = json.loads(kubectl("get", "deployment", APP, "-o", "json"))
+-            containers = actual["spec"]["template"]["spec"]["containers"]
+-            if next(c["image"] for c in containers if c["name"] == APP) != image:
+-                raise DeploymentError("Образ Deployment змінився під час перевірки.")
+-            print("Перевірка публічного HTTPS health endpoint.")
+-            health(host)
+-            print(f"Production готовий: {sha}, {image}")
+-        except Exception:
+-            diagnostics()
+-            raise
+-
+-
+-if __name__ == "__main__":
+-    os.umask(0o077)
+-    try:
+-        deploy()
+-    except DeploymentError as error:
+-        print(f"::error::{error}")
+-        sys.exit(1)
+-    except Exception:
+-        # Значення винятків сторонніх бібліотек можуть містити секрети.
+-        print("::error::Деплой не завершено. Перевірте останній етап, стан Pod, налаштування та захищені журнали Helios.")
+-        sys.exit(1)
+diff --git a/tools/deployment/test_deploy.py b/tools/deployment/test_deploy.py
+deleted file mode 100644
+index 5f4fe03..0000000
+--- a/tools/deployment/test_deploy.py
++++ /dev/null
+@@ -1,186 +0,0 @@
+-"""Локальні перевірки деплою без доступу до кластера або GitHub."""
+-
+-import base64
+-import contextlib
+-import io
+-import json
+-import os
+-from pathlib import Path
+-import tempfile
+-import unittest
+-from unittest.mock import MagicMock, patch
+-
+-import deploy
+-
+-
+-ENV = {
+-    "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+-    "GITHUB_SHA": "a" * 40, "GITHUB_RUN_NUMBER": "20",
+-    "GITHUB_REPOSITORY": "HeliosPersonal/constant-learning", "GH_TOKEN": "test-only",
+-    "DEPLOY_IMAGE": "ghcr.io/heliospersonal/constant-learning",
+-    "DEPLOY_DIGEST": "sha256:" + "b" * 64, "PUBLIC_HOST": "test.example.org",
+-    "KUBECONFIG_BASE64": base64.b64encode(b"apiVersion: v1\nkind: Config\n").decode(),
+-    "INFISICAL_CLIENT_ID": "test-only", "INFISICAL_CLIENT_SECRET": "test-secret",
+-    "INFISICAL_PROJECT_ID": "test-project",
+-}
+-
+-
+-class DeploymentTests(unittest.TestCase):
+-    def setUp(self):
+-        self.environment = patch.dict(os.environ, ENV)
+-        self.environment.start()
+-        self.addCleanup(self.environment.stop)
+-
+-    def test_pr_cannot_deploy(self):
+-        os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+-        with self.assertRaises(deploy.DeploymentError), patch.object(deploy, "kubectl") as kubectl:
+-            deploy.deploy()
+-        kubectl.assert_not_called()
+-
+-    def test_mutable_image_and_invalid_host_are_rejected(self):
+-        for key, value in [("DEPLOY_DIGEST", "latest"), ("PUBLIC_HOST", "https://example.org/path"),
+-                           ("DEPLOY_IMAGE", "ghcr.io/another/app")]:
+-            with self.subTest(key=key), patch.dict(os.environ, {key: value}):
+-                with self.assertRaises(deploy.DeploymentError):
+-                    deploy.settings()
+-
+-    def test_old_sha_never_touches_cluster(self):
+-        with patch.object(deploy, "github_main", return_value="c" * 40), patch.object(deploy, "kubectl") as kubectl:
+-            deploy.deploy()
+-        kubectl.assert_not_called()
+-
+-    def test_old_run_cannot_replace_newer_release_even_after_force_push(self):
+-        previous = {"metadata": {"annotations": {deploy.ANNOTATION + "run-number": "21"}}}
+-        with patch.object(deploy, "github_main", return_value=ENV["GITHUB_SHA"]):
+-            self.assertFalse(deploy.is_current(ENV["GITHUB_SHA"], 20, previous))
+-            self.assertTrue(deploy.is_current(ENV["GITHUB_SHA"], 21, previous))
+-
+-    def test_main_is_rechecked_before_first_mutation(self):
+-        with patch.object(deploy, "github_main", side_effect=[ENV["GITHUB_SHA"], "c" * 40]), \
+-                patch.object(deploy, "prepare", return_value=("secrets", "manifests")), \
+-                patch.object(deploy, "kubectl", return_value="") as kubectl:
+-            deploy.deploy()
+-        self.assertTrue(all(call.args[0] == "get" for call in kubectl.call_args_list))
+-
+-    def test_rollout_failure_is_fatal_and_cleans_temporary_files(self):
+-        temporary = []
+-
+-        def prepare(directory, *args):
+-            temporary.append(directory)
+-            (directory / "secret").write_text("test-secret")
+-            return directory / "secret", directory / "manifests"
+-
+-        def kubectl(*args, **kwargs):
+-            if args[0] == "rollout":
+-                raise deploy.DeploymentError("rollout timeout")
+-            return ""
+-
+-        with patch.object(deploy, "github_main", return_value=ENV["GITHUB_SHA"]), \
+-                patch.object(deploy, "prepare", side_effect=prepare), \
+-                patch.object(deploy, "kubectl", side_effect=kubectl), \
+-                patch.object(deploy, "diagnostics") as diagnostics, patch.object(deploy, "health") as health:
+-            with self.assertRaises(deploy.DeploymentError):
+-                deploy.deploy()
+-        diagnostics.assert_called_once()
+-        health.assert_not_called()
+-        self.assertFalse(temporary[0].exists())
+-
+-    def test_health_failure_is_fatal(self):
+-        with patch.object(deploy.urllib.request, "urlopen", side_effect=OSError), patch.object(deploy.time, "sleep"):
+-            with self.assertRaises(deploy.DeploymentError):
+-                deploy.health("test.example.org", attempts=2)
+-
+-    def test_health_requires_json_healthy_without_redirect(self):
+-        for body, url, succeeds in [
+-            (b'{"status":"healthy"}', "https://test.example.org/api/telegram/health", True),
+-            (b'{"status":"unhealthy"}', "https://test.example.org/api/telegram/health", False),
+-            (b'{"status":"healthy"}', "https://another.example.org/api/telegram/health", False),
+-        ]:
+-            response = MagicMock()
+-            response.status = 200
+-            response.geturl.return_value = url
+-            response.read.return_value = body
+-            response.__enter__.return_value = response
+-            with self.subTest(body=body, url=url), patch.object(deploy.urllib.request, "urlopen", return_value=response):
+-                if succeeds:
+-                    deploy.health("test.example.org", attempts=1)
+-                else:
+-                    with self.assertRaises(deploy.DeploymentError):
+-                        deploy.health("test.example.org", attempts=1)
+-
+-    def test_success_waits_for_rollout_before_health(self):
+-        operations = []
+-        image = ENV["DEPLOY_IMAGE"] + "@" + ENV["DEPLOY_DIGEST"]
+-
+-        def kubectl(*args, **kwargs):
+-            operations.append(args[0])
+-            if args[0] == "get" and args[1] == "deployment" and "--ignore-not-found" not in args:
+-                return json.dumps({"spec": {"template": {"spec": {"containers": [{"name": deploy.APP, "image": image}]}}}})
+-            return ""
+-
+-        with patch.object(deploy, "github_main", return_value=ENV["GITHUB_SHA"]), \
+-                patch.object(deploy, "prepare", return_value=("secrets", "manifests")), \
+-                patch.object(deploy, "kubectl", side_effect=kubectl), \
+-                patch.object(deploy, "health", side_effect=lambda host: operations.append("health")):
+-            deploy.deploy()
+-        self.assertEqual(operations.count("apply"), 2)
+-        self.assertLess(operations.index("rollout"), operations.index("health"))
+-
+-    def test_diagnostics_do_not_print_logs_env_or_messages(self):
+-        pod = {"metadata": {"name": "test-pod"}, "status": {"phase": "Pending", "containerStatuses": [
+-            {"ready": False, "restartCount": 1, "state": {"waiting": {"reason": "ImagePullBackOff", "message": "test-secret"}}}
+-        ]}}
+-        output = io.StringIO()
+-        with patch.object(deploy, "kubectl", return_value=json.dumps({"items": [pod]})), contextlib.redirect_stdout(output):
+-            deploy.diagnostics()
+-        self.assertIn("ImagePullBackOff", output.getvalue())
+-        self.assertNotIn("test-secret", output.getvalue())
+-
+-    def test_real_kustomize_render_keeps_secrets_separate(self):
+-        sha, run, image, host = deploy.settings()
+-        with tempfile.TemporaryDirectory() as temporary:
+-            secrets, manifests = deploy.prepare(Path(temporary), image, host, sha, run)
+-            rendered = manifests.read_text(encoding="utf-8")
+-            self.assertIn(image, rendered)
+-            self.assertIn("namespace: apps-production", rendered)
+-            self.assertIn("host: test.example.org", rendered)
+-            self.assertNotIn("imagePullSecrets", rendered)
+-            self.assertNotIn("constant-learning-ghcr", rendered)
+-            self.assertIn("secretName: cloudflare-origin", rendered)
+-            self.assertNotIn("ssl-redirect", rendered)
+-            self.assertNotIn("kind: Secret", rendered)
+-            self.assertNotIn("test-secret", rendered)
+-            self.assertNotIn("REPLACED_BY", rendered)
+-            objects = json.loads(secrets.read_text(encoding="utf-8"))["items"]
+-            self.assertEqual(len(objects), 1)
+-            self.assertNotIn("kubernetes.io/dockerconfigjson", secrets.read_text(encoding="utf-8"))
+-            bootstrap = next(obj for obj in objects if obj["metadata"]["name"].endswith("-infisical"))
+-            self.assertEqual(set(bootstrap["data"]), {"INFISICAL_CLIENT_ID", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID"})
+-            self.assertNotIn("Telegram__BotToken", secrets.read_text(encoding="utf-8"))
+-            self.assertNotIn("ConnectionStrings__DefaultConnection", secrets.read_text(encoding="utf-8"))
+-
+-    def test_runner_kubeconfig_is_used_without_overwriting_it(self):
+-        sha, run, image, host = deploy.settings()
+-        with tempfile.TemporaryDirectory() as temporary:
+-            root = Path(temporary)
+-            home = root / "home"
+-            config = home / ".kube/config"
+-            config.parent.mkdir(parents=True)
+-            config.write_text("runner-owned-config", encoding="utf-8")
+-            with patch.dict(os.environ, {"KUBECONFIG_BASE64": ""}), patch.object(deploy.Path, "home", return_value=home):
+-                work = root / "work"
+-                work.mkdir()
+-                deploy.prepare(work, image, host, sha, run)
+-                self.assertEqual(os.environ["KUBECONFIG"], str(config))
+-            self.assertEqual(config.read_text(encoding="utf-8"), "runner-owned-config")
+-
+-    def test_missing_infisical_identity_prevents_manifest_preparation(self):
+-        sha, run, image, host = deploy.settings()
+-        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"INFISICAL_CLIENT_SECRET": ""}):
+-            with self.assertRaises(deploy.DeploymentError):
+-                deploy.prepare(Path(temporary), image, host, sha, run)
+-
+-
+-
+-if __name__ == "__main__":
+-    unittest.main()
