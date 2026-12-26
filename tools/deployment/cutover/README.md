@@ -10,17 +10,29 @@
 2. На гілці від `main`: `git apply tools/deployment/cutover/legacy-shutdown.patch`
 3. Review і PR.
 
+`tests/delivery/test_cutover.py` чинний, доки файли з патча після накладання не змінювалися. PR, який змінює будь-який із них, видаляє цей тест разом із патчем.
+
 Якщо `git apply` не вдається, перегенерувати патч і провести review; нічого не накладати вручну.
 
 ## Зупинка rollout
 
-Вимкнути захищений workflow, знайти запущений run і скасувати його:
+Спочатку вимкнути захищений workflow. Потім переглянути й скасувати всі run, що ще не почалися (`pending`, `queued`, `waiting`, `requested`), і лише після них `in_progress`: `olympus-deploy.yml` має concurrency group, тому другий run чекає як `pending` і стартує, щойно скасувати перший.
 
 ```bash
 gh workflow disable olympus-deploy.yml -R HeliosPersonal/infrastructure-helios
+for status in pending queued waiting requested; do
+  gh run list -R HeliosPersonal/infrastructure-helios --workflow olympus-deploy.yml --status "$status" --json databaseId
+done
 gh run list -R HeliosPersonal/infrastructure-helios --workflow olympus-deploy.yml --status in_progress --json databaseId
+```
+
+Кожен знайдений run скасувати в тому самому порядку:
+
+```bash
 gh run cancel <id> -R HeliosPersonal/infrastructure-helios
 ```
+
+Повторювати перегляд усіх п’яти статусів і скасування, доки кожен список не буде порожнім.
 
 До переходу також вимкнути legacy workflow:
 
@@ -28,9 +40,9 @@ gh run cancel <id> -R HeliosPersonal/infrastructure-helios
 gh workflow disable ci-cd.yml -R HeliosPersonal/constant-learning
 ```
 
-Вимкнення не зупиняє вже запущений run: його треба знайти й скасувати так само, з `--workflow ci-cd.yml -R HeliosPersonal/constant-learning`. Run, що чекає черги або схвалення, не має статусу `in_progress`: перевірити `queued` і `waiting` та скасувати їх теж.
+Вимкнення не зупиняє вже запущені run: їх треба знайти й скасувати так само (спочатку ті, що чекають, потім `in_progress`), з `--workflow ci-cd.yml -R HeliosPersonal/constant-learning`.
 
-Скасований деплой залишає Deployment у тому стані rollout, якого встиг досягти Kubernetes: прочитати цей стан перед будь-якою наступною дією. Єдиний шлях назад — break-glass rollback власника за `docs/runbooks/constant-learning-break-glass-rollback.md` у `HeliosPersonal/infrastructure-helios`.
+Скасований деплой залишає Deployment у тому стані rollout, якого встиг досягти Kubernetes: прочитати цей стан перед будь-якою наступною дією. Єдиний шлях назад — break-glass rollback власника за `docs/runbooks/constant-learning-break-glass-rollback.md`. Цей файл з’явиться лише в T14; до того власник виконує кроки з розділу Rollback в [документі про деплой](../../../docs/deployment.md#rollback).
 
 ## Відновлення
 
@@ -40,9 +52,18 @@ gh workflow disable ci-cd.yml -R HeliosPersonal/constant-learning
 gh workflow enable olympus-deploy.yml -R HeliosPersonal/infrastructure-helios
 ```
 
+Legacy `ci-cd.yml`, якщо його вимикали, власник вмикає лише після того, як PR з патчем змерджено і в `main` немає `deploy-production` (старі run на той момент скасовані):
+
+```bash
+gh workflow enable ci-cd.yml -R HeliosPersonal/constant-learning
+```
+
+Поки workflow вимкнений, merge нічого не збирає; перша збірка буде на наступному push у `main`.
+
 ## Припущення цього переходу
 
 - Secret `constant-learning-infisical` уже існує в namespace `apps-production`: Pod читає Infisical з нього, а не з GitHub.
+- Після видалення `deploy.py` цей Secret ніщо не створює й не оновлює автоматично: відтворює та ротує його лише власник вручну через `kubectl` (ротація identity — кроки T13 і T14), після чого перезапускає Pod.
 - Repository variable `PUBLIC_HOST` залишається.
 - Патч не змінює жодних live-налаштувань.
 
