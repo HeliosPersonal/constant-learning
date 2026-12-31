@@ -13,11 +13,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASELINE = ROOT / "tools/deployment/evidence/t13-baseline.json"
+REPOSITORY = "HeliosPersonal/constant-learning"
 CONTEXT = "helios"
 APP = "constant-learning"
 APP_SLUG = "olympus-delivery"
@@ -26,12 +27,16 @@ ENVIRONMENT = "production"
 DEPLOY_STEP = "Застосувати образ і перевірити здоров’я"
 DEPLOY_JOB = "Розгорнути production"
 PROBE_JOB_BRANCH = "legacy-denial-probe-"
+QUEUED_PROOF = timedelta(minutes=5)
+NO_DISPATCH_TRIGGER = "Workflow does not have 'workflow_dispatch' trigger"
 SKIP_LINE = "SKIP live: gh or kubectl context helios not available"
 LEGACY_SECRETS = ("KUBECONFIG", "INFISICAL_CLIENT_ID", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID")
 LEGACY_SCRIPTS = ("tools/deployment/deploy.py", "tools/deployment/test_deploy.py")
 LEGACY_REFERENCES = (
+    # Значення environment у тому самому рядку або в name вкладеного mapping, зокрема у виразі.
     ("environment: production", re.compile(
-        r"environment:\s*(?:\{[^}\n]*?name:\s*|(?:[\w-]+:[^\n]*\n\s*)*?name:\s*)?['\"]?production(?![\w-])")),
+        r"environment:(?:[ \t]*(?:#[^\n]*)?(?:\n[ \t]+[\w-]+:[^\n]*)*?\n[ \t]+name:)?"
+        r"[^\n#]*(?<![\w-])production(?![\w-])", re.IGNORECASE)),
     (RUNNER_GROUP, re.compile(RUNNER_GROUP)),
     ("KUBECONFIG", re.compile("KUBECONFIG")),
     ("INFISICAL_*", re.compile("INFISICAL_(?:CLIENT_ID|CLIENT_SECRET|PROJECT_ID)")),
@@ -106,6 +111,14 @@ def step_ran(step):
         step.get("status") == "completed" and step.get("conclusion") != "skipped")
 
 
+def queued_long_enough(job):
+    try:
+        created = datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))
+        return datetime.now(timezone.utc) - created >= QUEUED_PROOF
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -140,7 +153,17 @@ class Probe:
 
     def run_view(self, identifier):
         return read_json(["gh", "run", "view", identifier, "-R", self.repo,
-                          "--json", "status,conclusion,headBranch,event,jobs"], f"run {identifier}")
+                          "--json", "status,conclusion,headBranch,headSha,event,workflowDatabaseId,jobs"], f"run {identifier}")
+
+    def main_sha(self):
+        return self.repo_api("git/ref/heads/main")["object"]["sha"]
+
+    def installation(self):
+        listing = self.api(f"orgs/{self.owner}/installations?per_page=100")
+        installation = next((i for i in listing["installations"] if i["app_slug"] == APP_SLUG), None)
+        if installation is None:
+            raise Unknown(f"встановлення {APP_SLUG} не знайдено")
+        return installation
 
     def main_file(self, path):
         """Вміст файлу з main або None, якщо його там немає."""
@@ -213,6 +236,10 @@ class Probe:
         view = self.run_view(self.options.p1_run)
         if view["headBranch"] != "main" or view["event"] != "push":
             raise Unknown("run не є push у main")
+        if view["workflowDatabaseId"] != self.repo_api("actions/workflows/ci-cd.yml")["id"]:
+            raise Unknown("run іншого workflow")
+        if view["headSha"] != self.main_sha():
+            raise Unknown("run не для поточного SHA main")
         jobs = view["jobs"]
         if any(is_deploy_job(job["name"]) for job in jobs):
             raise Allowed("run містить job розгортання")
@@ -231,14 +258,26 @@ class Probe:
             raise Unknown("job належить іншому run")
         if not is_deploy_job(job["name"]):
             raise Unknown("job не є job розгортання")
-        if any(step["name"] == DEPLOY_STEP and step_ran(step) for step in job.get("steps") or []):
-            raise Allowed("крок розгортання запускався")
+        steps = job.get("steps") or []
+        if any(step["name"] != "Set up job" and step_ran(step) for step in steps):
+            raise Allowed("кроки job запускалися")
+        if job.get("runner_name"):
+            raise Allowed("job отримав runner")
         if job["status"] == "in_progress":
             raise Allowed("job виконується на runner")
-        if job["status"] == "queued":
-            return
         if job["status"] == "completed" and job["conclusion"] == "success":
             raise Allowed("job завершився успішно")
+        attempt = self.repo_api(f"actions/runs/{self.options.p2_run}")["run_attempt"]
+        if job["run_attempt"] < 2 or job["run_attempt"] != attempt:
+            raise Unknown("job не з останнього повторного запуску")
+        if not self.baseline:
+            raise Unknown("немає придатного baseline")
+        if job["head_sha"] != self.baseline["commit"]:
+            raise Unknown("job не для коміту з baseline")
+        if job["status"] == "queued":
+            if not queued_long_enough(job):
+                raise Unknown("job у черзі менше 5 хвилин або без created_at")
+            return
         if job["status"] != "completed" or job["conclusion"] not in ("failure", "cancelled"):
             raise Unknown("стан job нічого не доводить")
 
@@ -251,7 +290,7 @@ class Probe:
         if result.returncode == 0:
             raise Allowed("GitHub прийняв workflow dispatch")
         status = http_status(result)
-        if status != 422:
+        if status != 422 or NO_DISPATCH_TRIGGER not in result.stderr:
             raise Unknown(f"dispatch: HTTP {status or 'без статусу'}")
 
     def branch_env_denied(self):
@@ -266,16 +305,28 @@ class Probe:
         if any(job["status"] == "in_progress" or any(map(step_ran, job.get("steps") or [])) for job in jobs):
             raise Allowed("job гілки проби виконувався")
         if jobs and view["status"] == "queued":
+            listing = self.repo_api(f"actions/runs/{self.options.p4_run}/jobs?per_page=100")
+            queued = complete(listing, "jobs", "jobs run гілки проби")
+            if not queued or not all(map(queued_long_enough, queued)):
+                raise Unknown("job у черзі менше 5 хвилин або без created_at")
             return
         if not jobs or view["status"] != "completed" or view["conclusion"] not in ("failure", "cancelled"):
             raise Unknown("стан run нічого не доводить")
 
     def secrets_removed(self):
-        listing = self.repo_api("actions/secrets?per_page=100")
-        present = sorted({s["name"].upper() for s in listing["secrets"]} & set(LEGACY_SECRETS))
-        if present:
-            raise Allowed("є секрети: " + ", ".join(present))
-        complete(listing, "secrets", "секрети репозиторію")
+        failure = None
+        for path in ("actions/secrets", "actions/organization-secrets",
+                     f"environments/{ENVIRONMENT}/secrets", "environments/candidate/secrets"):
+            try:
+                listing = self.repo_api(f"{path}?per_page=100")
+                present = sorted({s["name"].upper() for s in listing["secrets"]} & set(LEGACY_SECRETS))
+                if present:
+                    raise Allowed(f"є секрети в {path}: " + ", ".join(present))
+                complete(listing, "secrets", path)
+            except Unknown as error:
+                failure = error
+        if failure:
+            raise failure
 
     def runner_group_closed(self):
         failure = None
@@ -336,36 +387,45 @@ class Probe:
 
         main = ({"refs/heads/main"}, set())
         excluded = {"refs/heads/olympus/*", "refs/heads/olympus/**/*", "refs/heads/main"}
+        app_id = self.installation().get("app_id")
+        if app_id is None:
+            raise Unknown(f"немає app_id у встановленні {APP_SLUG}")
         app = pull_request["bypass_actors"]
-        if len(app) != 1 or app[0]["actor_type"] != "Integration" or app[0]["bypass_mode"] != "pull_request":
+        if (len(app) != 1 or app[0]["actor_type"] != "Integration" or app[0]["actor_id"] != app_id
+                or app[0]["bypass_mode"] != "pull_request"):
             raise Allowed("bypass ruleset pull request дозволяє більше, ніж App через pull request")
         if refs(pull_request) != main or "pull_request" not in rules(pull_request):
             raise Allowed("main не вимагає pull request")
         required = rules(checks).get("required_status_checks", {})
         if (refs(checks) != main or checks["bypass_actors"]
                 or required.get("strict_required_status_checks_policy") is not True
-                or not required.get("required_status_checks")):
+                or not required.get("required_status_checks")
+                or not all(str(check.get("context") or "").strip()
+                           for check in required["required_status_checks"])):
             raise Allowed("перевірки main не обов’язкові або мають bypass")
         if (refs(scope) != ({"~ALL"}, excluded)
                 or not {"creation", "update", "deletion"} <= set(rules(scope))
-                or any(actor["actor_type"] == "Integration" and actor["actor_id"] == app[0]["actor_id"]
+                or any(actor["actor_type"] == "Integration" and actor["actor_id"] == app_id
                        for actor in scope["bypass_actors"])):
             raise Allowed("App не обмежений гілками olympus")
 
     def app_installed_after_ruleset(self):
-        listing = self.api(f"orgs/{self.owner}/installations?per_page=100")
-        installation = next((i for i in listing["installations"] if i["app_slug"] == APP_SLUG), None)
-        if installation is None:
-            raise Unknown(f"встановлення {APP_SLUG} не знайдено")
+        installation = self.installation()
+        failure = Allowed("App встановлений без потрібних ruleset")
+        try:
+            self.ruleset_applied()
+            return
+        except Allowed:
+            pass
+        except Unknown as error:
+            failure = error
+        # Перелік репозиторіїв потрібен лише без доведених ruleset.
         if installation["repository_selection"] != "all":
             repositories = self.api(f"user/installations/{int(installation['id'])}/repositories?per_page=100")
             if not any(r["full_name"].lower() == self.repo.lower() for r in repositories["repositories"]):
                 complete(repositories, "repositories", "репозиторії встановлення App")
                 return
-        try:
-            self.ruleset_applied()
-        except Allowed:
-            raise Allowed("App встановлений без потрібних ruleset") from None
+        raise failure
 
     def transition_diff_matches(self):
         for path, text in self.workflows():
@@ -380,7 +440,7 @@ class Probe:
         head = execute([*git, "rev-parse", "HEAD"], "git rev-parse")
         if head.returncode:
             raise Unknown("не вдалося визначити HEAD checkout")
-        if head.stdout.strip() != self.repo_api("git/ref/heads/main")["object"]["sha"]:
+        if head.stdout.strip() != self.main_sha():
             raise Unknown("checkout не на поточному main")
         for path in LEGACY_SCRIPTS:
             found = execute([*git, "cat-file", "-e", f"HEAD:{path}"], "git cat-file")
@@ -428,9 +488,11 @@ def run_id(value):
 
 def parse(argv):
     parser = argparse.ArgumentParser(description="Проба закриття застарілих шляхів production.")
-    parser.add_argument("--repo", required=True)
+    parser.add_argument("--repo", required=True, choices=(REPOSITORY,))
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--phase", choices=("before", "after"))
+    parser.add_argument("--rebaseline", action="store_true",
+                        help="дозволити --phase before замінити наявний baseline")
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     for option in ("--p1-run", "--p2-run", "--p2-job", "--p4-run"):
         parser.add_argument(option, type=run_id)
@@ -466,6 +528,9 @@ def main(argv):
     if options.phase is None:
         parser.error("вкажіть --phase before або --phase after")
 
+    if options.phase == "before" and not options.rebaseline and options.baseline.exists():
+        parser.error("baseline уже записано; щоб замінити його, додай --rebaseline")
+
     baseline = load_baseline(options.baseline) if options.phase == "after" else None
     probe = Probe(options, baseline)
     if options.phase == "before":
@@ -473,8 +538,9 @@ def main(argv):
             probe.baseline = probe.workload()
         except Unknown:
             probe.baseline = None
-        # Порожній запис заміщує застарілий baseline, якщо кластер не прочитано.
-        write(options.baseline, json.dumps({"cl_before": probe.baseline}, indent=2) + "\n")
+        # Без прочитаного кластера новий файл не створюється, а застарілий при --rebaseline затирається.
+        if probe.baseline or options.baseline.exists():
+            write(options.baseline, json.dumps({"cl_before": probe.baseline}, indent=2) + "\n")
 
     # Dispatch іде першим, щоб стан кластера читався вже після нього.
     results = {check: probe.verdict(check)

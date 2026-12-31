@@ -33,6 +33,11 @@
 |---|---|---|
 | environment `production` та правила гілок | | |
 | назви секретів репозиторію | | |
+| назви секретів організації та environments `production` і `candidate` | | |
+| назви змінних репозиторію (R0) | | |
+| дозволи Actions (`actions/permissions`) | | |
+| перелік workflows (ID, назва, шлях, стан) | | |
+| захист гілки `main` | | |
 | групи runner і репозиторії `HeliosRunners` | | |
 | rulesets (ID, назва, ефективні налаштування) | | |
 
@@ -52,6 +57,22 @@
 - SHA blob `.github/workflows/ci-cd.yml`:
 - SHA коміту `main`:
 - Репозиторії групи runner:
+
+## Secret у кластері
+
+- `constant-learning-infisical` у `apps-production` (лише наявність, без вмісту), до X3:
+
+## Environment `candidate` та посилання T12
+
+- Обмеження environment `candidate` гілкою `main`:
+- `OLYMPUS_EVIDENCE_URL` environment `candidate`:
+- Посилання на OIDC pin та встановлену конфігурацію:
+
+## P7: видалені застарілі скрипти
+
+- SHA перевіреного merged checkout:
+- `tools/deployment/deploy.py` та `tools/deployment/test_deploy.py` відсутні:
+- Команда та результат build і тестів:
 
 ## R2a: фази Infisical (без значень)
 
