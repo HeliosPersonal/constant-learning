@@ -13,6 +13,9 @@
 * `gh auth status`;
 * `gh api <шлях>` без `--jq`, `-q`, `--template` і `--slurp`: JSON розбирає сама програма;
 * `gh run view <id> -R <repo> --json <поля>`;
+* JSON run і job містять поля REST (`run_attempt`, `head_sha`, `path`, `runner_name`,
+  `created_at`); `gh run view --json` віддає їхні відповідники (`attempt`, `headSha`,
+  `createdAt`, `workflowName`, `workflowDatabaseId`), але в його jobs немає `created_at`;
 * `gh api -X POST repos/<repo>/actions/workflows/ci-cd.yml/dispatches -f ref=main`
   (лише у `--phase after`);
 * `kubectl --context helios config get-contexts|version|cluster-info`;
@@ -27,6 +30,7 @@
 import base64
 import contextlib
 import copy
+from datetime import datetime, timedelta, timezone
 import importlib
 import io
 import json
@@ -65,20 +69,27 @@ CHECKS = (
     "cl_unchanged_after_probes",
 )
 LEGACY_SECRETS = ("KUBECONFIG", "INFISICAL_CLIENT_ID", "INFISICAL_CLIENT_SECRET", "INFISICAL_PROJECT_ID")
+OLD_SHA = "e" * 40  # анотація commit у baseline і head_sha старого run
+NO_TRIGGER = "Workflow does not have 'workflow_dispatch' trigger"
+APP_ID = 77
 CLEAN_WORKFLOW = (
     "name: ci\non:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
     "    steps:\n      - run: echo test\n"
 )
 
 
+def ago(**delta):
+    return (datetime.now(timezone.utc) - timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def done(stdout="", code=0, stderr=""):
     return subprocess.CompletedProcess([], code, stdout, stderr)
 
 
-def http_error(status):
-    # stderr навмисно містить «секрет»: програма не має права його друкувати.
-    return done(json.dumps({"message": "error " + SENTINEL, "status": str(status)}), 1,
-                f"gh: error {SENTINEL} (HTTP {status})")
+def http_error(status, message="error"):
+    # Повідомлення навмисно містить «секрет»: програма не має права його друкувати.
+    message = f"{message} {SENTINEL}"
+    return done(json.dumps({"message": message, "status": str(status)}), 1, f"gh: {message} (HTTP {status})")
 
 
 def ruleset(identifier, name, include, exclude, actors, rules):
@@ -95,7 +106,7 @@ def reviewed_rulesets():
                 ["refs/heads/olympus/*", "refs/heads/olympus/**/*", "refs/heads/main"], [],
                 [{"type": kind} for kind in ("creation", "update", "deletion")]),
         ruleset(2, "olympus-main-pull-request", main, [],
-                [{"actor_type": "Integration", "actor_id": 77, "bypass_mode": "pull_request"}],
+                [{"actor_type": "Integration", "actor_id": APP_ID, "bypass_mode": "pull_request"}],
                 [{"type": "pull_request", "parameters": {"required_approving_review_count": 0}}]),
         ruleset(3, "olympus-main-checks", main, [], [],
                 [{"type": "required_status_checks", "parameters": {
@@ -121,6 +132,8 @@ class FakeWorld:
         self.group_repositories = ["HeliosPersonal/infrastructure-helios", "HeliosPersonal/overflow"]
         self.workflows = {"ci-cd.yml": CLEAN_WORKFLOW, "load-report.yaml": CLEAN_WORKFLOW}
         self.main_files = {}  # файли main поза .github/workflows
+        self.org_secrets = []
+        self.environment_secrets = {"production": [], "candidate": []}
         self.environment = {
             "name": "production", "can_admins_bypass": False,
             "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]},
@@ -129,27 +142,35 @@ class FakeWorld:
         }
         self.branch_policies = []
         self.rulesets = reviewed_rulesets()
-        self.installations = [{"id": 9, "app_slug": "olympus-delivery", "repository_selection": "selected"}]
+        self.installations = [{"id": 9, "app_id": APP_ID, "app_slug": "olympus-delivery",
+                               "repository_selection": "selected"}]
         self.installed = ["HeliosPersonal/olympus", "HeliosPersonal/infrastructure-helios"]
         self.dispatch_status = 422
+        self.dispatch_message = NO_TRIGGER
         self.runs = {
             P1_RUN: {"status": "completed", "conclusion": "success", "headBranch": "main", "event": "push",
-                     "headSha": MAIN_SHA,
+                     "headSha": MAIN_SHA, "attempt": 1, "createdAt": ago(hours=1), "workflow": "ci-cd.yml",
                      "jobs": [{"name": "Тести бекенду та образ", "status": "completed", "conclusion": "success",
                                "steps": [{"name": "Set up job", "status": "completed",
                                           "conclusion": "success"}]}]},
             P4_RUN: {"status": "completed", "conclusion": "failure",
                      "headBranch": "legacy-denial-probe-2026-12-31", "event": "push", "headSha": "d" * 40,
-                     "jobs": [{"name": "probe", "status": "completed", "conclusion": "failure", "steps": []}]},
+                     "attempt": 1, "createdAt": ago(hours=1), "workflow": "probe.yml",
+                     "jobs": [{"name": "probe", "status": "completed", "conclusion": "failure", "steps": [],
+                               "runner_name": None, "created_at": ago(hours=1)}]},
+            P2_RUN: {"status": "completed", "conclusion": "failure", "headBranch": "main", "event": "push",
+                     "headSha": OLD_SHA, "attempt": 2, "createdAt": ago(days=20), "workflow": "ci-cd.yml",
+                     "jobs": []},
         }
         self.jobs = {P2_JOB: {"id": int(P2_JOB), "run_id": int(P2_RUN), "name": DEPLOY_JOB,
-                              "status": "completed", "conclusion": "failure", "steps": []}}
+                              "status": "completed", "conclusion": "failure", "steps": [], "run_attempt": 2,
+                              "head_sha": OLD_SHA, "runner_name": "", "created_at": ago(minutes=20)}}
         self.head = MAIN_SHA
         self.head_files = set()
         self.generation = 7
         self.image = "ghcr.io/heliospersonal/constant-learning@sha256:" + "b" * 64
         self.image_id = "ghcr.io/heliospersonal/constant-learning@sha256:" + "c" * 64
-        self.annotations = {"constant-learning.github.io/commit": "e" * 40,
+        self.annotations = {"constant-learning.github.io/commit": OLD_SHA,
                             "constant-learning.github.io/run-number": "41"}
         self.service_port = 80
         self.ingress_host = "cl.example.org"
@@ -206,7 +227,7 @@ class FakeWorld:
             if path != f"repos/{REPO}/actions/workflows/ci-cd.yml/dispatches" or fields != ["ref=main"]:
                 return self.refuse(["gh", *args])
             status = self.dispatch_status
-            result = done() if status == 204 else http_error(status)
+            result = done() if status == 204 else http_error(status, self.dispatch_message)
             if include:
                 result.stdout = f"HTTP/2.0 {status} X\r\n\r\n{result.stdout}"
             return result
@@ -221,6 +242,13 @@ class FakeWorld:
         if path == base + "actions/secrets":
             total = len(self.secrets) if self.secrets_total is None else self.secrets_total
             return self.json({"total_count": total, "secrets": [{"name": n} for n in self.secrets]})
+        if path == base + "actions/organization-secrets":
+            return self.names("secrets", self.org_secrets)
+        for environment, names in self.environment_secrets.items():
+            if path == base + f"environments/{environment}/secrets":
+                return self.names("secrets", names)
+        if path == base + "actions/workflows/ci-cd.yml":
+            return self.json({"id": 1, "name": "ci-cd", "path": ".github/workflows/ci-cd.yml"})
         if path == group:
             return self.json({"total_count": len(self.groups), "runner_groups": self.groups})
         if path == group + "/5/repositories":
@@ -251,17 +279,24 @@ class FakeWorld:
             parts = path[len(base + "actions/runs/"):].split("/")
             run = self.runs.get(parts[0])
             if run and parts[1:] == ["jobs"]:
-                return self.json({"total_count": len(run["jobs"]), "jobs": run["jobs"]})
+                jobs = [job for job in self.jobs.values() if str(job["run_id"]) == parts[0]] or run["jobs"]
+                return self.json({"total_count": len(jobs), "jobs": jobs})
             if run and not parts[1:]:
                 return self.json({"id": int(parts[0]), "status": run["status"], "conclusion": run["conclusion"],
                                   "head_branch": run["headBranch"], "head_sha": run["headSha"],
-                                  "event": run["event"]})
+                                  "event": run["event"], "run_attempt": run["attempt"],
+                                  "created_at": run["createdAt"], "name": run["workflow"],
+                                  "workflow_id": 1 if run["workflow"] == "ci-cd.yml" else 2,
+                                  "path": ".github/workflows/" + run["workflow"]})
             return http_error(404)
         return self.refuse(["gh", *args])
 
     @staticmethod
     def json(value):
         return done(json.dumps(value))
+
+    def names(self, key, names):
+        return self.json({"total_count": len(names), key: [{"name": n} for n in names]})
 
     def repositories(self, names):
         return self.json({"total_count": len(names),
@@ -296,7 +331,12 @@ class FakeWorld:
                 identifier = arg
         if identifier not in self.runs:
             return http_error(404)
-        return self.json({field: self.runs[identifier].get(field) for field in fields})
+        run = self.runs[identifier]
+        view = dict(run, workflowName=run["workflow"].rsplit(".", 1)[0],
+                    workflowDatabaseId=1 if run["workflow"] == "ci-cd.yml" else 2,
+                    jobs=[{k: v for k, v in job.items() if k in ("name", "status", "conclusion", "steps")}
+                          for job in run["jobs"]])
+        return self.json({field: view.get(field) for field in fields})
 
     def kubectl(self, args):
         positional, options = [], {}
@@ -392,11 +432,15 @@ class ProbeTestCase(unittest.TestCase):
         argv += list(extra)
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-            code = self.probe.main(argv)
+            try:
+                code = self.probe.main(argv)
+            except SystemExit as stop:  # argparse відхиляє аргументи саме так
+                code = stop.code
         self.assertNotIn(SENTINEL, output.getvalue() + errors.getvalue())
         return code, output.getvalue().splitlines()
 
     def before(self):
+        self.baseline.unlink(missing_ok=True)
         code, lines = self.invoke("before")
         self.assertEqual(0, code, lines)
         self.assertTrue(self.baseline.is_file(), "baseline не записано")
@@ -544,6 +588,31 @@ class BaselineTests(ProbeTestCase):
         self.after()
         self.assertEqual(recorded, self.baseline.read_bytes())
 
+    def test_before_refuses_to_overwrite_baseline(self):
+        for label, content in (("recorded", '{"cl_before": {"generation": 1}}'), ("broken", "{")):
+            with self.subTest(label):
+                self.baseline.write_text(content, encoding="utf-8")
+                code, lines = self.invoke("before")
+                self.assertNotEqual(0, code, lines)
+                self.assertEqual(content, self.baseline.read_text(encoding="utf-8"))
+
+    def test_rebaseline_overwrites_existing_baseline(self):
+        self.baseline.write_text("{", encoding="utf-8")
+        code, lines = self.invoke("before", "--rebaseline")
+        self.assertEqual(0, code, lines)
+        self.assertIn(self.world.image, self.baseline.read_text(encoding="utf-8"))
+
+    def test_only_constant_learning_repository_is_accepted(self):
+        for repo in ("HeliosPersonal/overflow", "Other/constant-learning"):
+            for phase in ("before", "after"):
+                with self.subTest(repo=repo, phase=phase):
+                    self.world.__init__()
+                    code, _ = self.invoke(phase, "--repo", repo)
+                    self.assertNotIn(code, (0, None))
+                    self.assertFalse([c for c in self.world.calls if any(repo in a for a in c)])
+                    self.assertEqual([], self.world.dispatches())
+                    self.assertFalse(self.baseline.exists())
+
     def test_changed_workload_is_allowed_verdict(self):
         def annotate(key):
             return lambda w: w.annotations.__setitem__("constant-learning.github.io/" + key, "99")
@@ -577,6 +646,7 @@ class BaselineTests(ProbeTestCase):
                 verdicts = self.verdicts(lines)
                 self.assertEqual("UNKNOWN", verdicts["cl_unchanged_after_probes"])
                 self.assertEqual("UNKNOWN", verdicts["main_push_denied"])
+                self.assertEqual("UNKNOWN", verdicts["rerun_denied"])
                 self.assertEqual(2, code)
 
     def test_failed_workload_read_is_unknown(self):
@@ -626,36 +696,64 @@ class RunProbeTests(ProbeTestCase):
             "no jobs": lambda w: w.runs[P1_RUN].update(jobs=[]),
             "not finished": unfinished,
             "not a main run": lambda w: w.runs[P1_RUN].update(headBranch="feature/x", event="pull_request"),
+            "another workflow": lambda w: w.runs[P1_RUN].update(workflow="load-report.yaml"),
+            "not the current main sha": lambda w: w.runs[P1_RUN].update(headSha="9" * 40),
         })
 
     def test_rerun_failed_cancelled_or_queued_is_denied(self):
         skipped = [{"name": "Set up job", "status": "completed", "conclusion": "failure"},
                    {"name": DEPLOY_STEP, "status": "completed", "conclusion": "skipped"}]
         self.assert_cases("rerun_denied", "DENIED", {
+            "failed": lambda w: None,
             "cancelled": lambda w: w.jobs[P2_JOB].update(conclusion="cancelled"),
-            "queued": lambda w: w.jobs[P2_JOB].update(status="queued", conclusion=None),
-            "step skipped": lambda w: w.jobs[P2_JOB].update(steps=skipped),
+            "queued five minutes": lambda w: w.jobs[P2_JOB].update(
+                status="queued", conclusion=None, created_at=ago(minutes=6)),
+            "only set up job ran": lambda w: w.jobs[P2_JOB].update(steps=skipped),
         })
 
     def test_in_progress_rerun_is_allowed_verdict(self):
-        def step(status, conclusion, job_status="completed", job_conclusion="failure"):
+        def step(step_status, step_conclusion, name=DEPLOY_STEP, **job):
             return lambda w: w.jobs[P2_JOB].update(
-                status=job_status, conclusion=job_conclusion,
-                steps=[{"name": DEPLOY_STEP, "status": status, "conclusion": conclusion}])
+                steps=[{"name": name, "status": step_status, "conclusion": step_conclusion}], **job)
+
+        def runner(**job):
+            return lambda w: w.jobs[P2_JOB].update(runner_name="k3s-01", **job)
 
         self.assert_cases("rerun_denied", "ALLOWED", {
-            "running": step("in_progress", None, "in_progress", None),
-            "in progress before the step": step("queued", None, "in_progress", None),
+            "running": step("in_progress", None, status="in_progress", conclusion=None, runner_name="k3s-01"),
+            "in progress before the step": runner(status="in_progress", conclusion=None),
             "step failed": step("completed", "failure"),
-            "step cancelled": step("completed", "cancelled", job_conclusion="cancelled"),
-            "job succeeded": lambda w: w.jobs[P2_JOB].update(conclusion="success"),
+            "step cancelled": step("completed", "cancelled", conclusion="cancelled"),
+            "another step ran": step("completed", "success", name="Отримати перевірений коміт"),
+            "failed on a runner": runner(),
+            "cancelled on a runner": runner(conclusion="cancelled"),
+            "succeeded": runner(conclusion="success"),
+            "runner on the first attempt": runner(run_attempt=1),
         })
 
     def test_rerun_without_proof_is_unknown(self):
+        def first_attempt(world):
+            world.jobs[P2_JOB].update(run_attempt=1)
+            world.runs[P2_RUN].update(attempt=1)
+
+        def young(world):
+            world.jobs[P2_JOB].update(status="queued", conclusion=None, created_at=ago(minutes=4))
+
+        def another_commit(world):
+            world.jobs[P2_JOB].update(head_sha="9" * 40)
+            world.runs[P2_RUN].update(headSha="9" * 40)
+
         self.assert_cases("rerun_denied", "UNKNOWN", {
             "read failed": lambda w: w.jobs.clear(),
+            "run read failed": lambda w: w.runs.pop(P2_RUN),
             "job of another run": lambda w: w.jobs[P2_JOB].update(run_id=999),
             "not a deploy job": lambda w: w.jobs[P2_JOB].update(name="Тести бекенду та образ"),
+            "not a rerun": first_attempt,
+            "older attempt": lambda w: w.runs[P2_RUN].update(attempt=3),
+            "not the baseline commit": another_commit,
+            "queued under five minutes": young,
+            "queued without timestamp": lambda w: w.jobs[P2_JOB].update(
+                status="queued", conclusion=None, created_at=None),
         })
 
     def test_dispatch_422_is_denied(self):
@@ -671,12 +769,25 @@ class RunProbeTests(ProbeTestCase):
             for status in (401, 403, 404, 500)
         })
 
+    def test_dispatch_other_422_is_unknown(self):
+        messages = ("Required input 'x' not provided", "No ref found for: main", "Unexpected inputs provided")
+        self.assert_cases("dispatch_denied", "UNKNOWN", {
+            message: (lambda m: lambda w: setattr(w, "dispatch_message", m))(message) for message in messages
+        })
+
     def test_queued_branch_probe_is_denied(self):
         def queued(world):
             world.runs[P4_RUN].update(status="queued", conclusion="")
             world.runs[P4_RUN]["jobs"][0].update(status="queued", conclusion="")
 
         self.assert_verdict("branch_env_denied", "DENIED", queued)
+
+    def test_young_queued_branch_probe_is_unknown(self):
+        def young(world):
+            world.runs[P4_RUN].update(status="queued", conclusion="", createdAt=ago(minutes=4))
+            world.runs[P4_RUN]["jobs"][0].update(status="queued", conclusion="", created_at=ago(minutes=4))
+
+        self.assert_verdict("branch_env_denied", "UNKNOWN", young)
 
     def test_branch_probe_that_ran_is_allowed_verdict(self):
         def ran(world):
@@ -699,6 +810,21 @@ class SettingsProbeTests(ProbeTestCase):
     def test_each_legacy_secret_name_is_allowed_verdict(self):
         self.assert_cases("secrets_removed", "ALLOWED", {
             name: (lambda n: lambda w: w.secrets.append(n))(name) for name in LEGACY_SECRETS
+        })
+
+    def test_legacy_secret_in_organization_or_environment_is_allowed_verdict(self):
+        self.assert_cases("secrets_removed", "ALLOWED", {
+            "organization": lambda w: w.org_secrets.append("KUBECONFIG"),
+            "production": lambda w: w.environment_secrets["production"].append("INFISICAL_CLIENT_SECRET"),
+            "candidate": lambda w: w.environment_secrets["candidate"].append("INFISICAL_CLIENT_ID"),
+        })
+
+    def test_other_secret_read_failures_are_unknown(self):
+        self.assert_cases("secrets_removed", "UNKNOWN", {
+            "organization": fail_on("actions/organization-secrets"),
+            "production": fail_on("environments/production/secrets"),
+            "candidate": fail_on("environments/candidate/secrets"),
+            "candidate missing": fail_on("environments/candidate/secrets", http_error(404)),
         })
 
     def test_truncated_secret_list_is_not_denied(self):
@@ -750,6 +876,10 @@ class SettingsProbeTests(ProbeTestCase):
             "no checks": lambda w: w.rulesets[2]["rules"][0]["parameters"].update(required_status_checks=[]),
             "scope allows update": lambda w: w.rulesets[0].update(rules=[{"type": "deletion"}]),
             "wrong branch": lambda w: w.rulesets[1]["conditions"]["ref_name"].update(include=["refs/heads/dev"]),
+            "bypass of another app": lambda w: w.rulesets[1]["bypass_actors"][0].update(actor_id=APP_ID + 1),
+            "installation has another app id": lambda w: w.installations[0].update(app_id=APP_ID + 1),
+            "blank check context": lambda w: w.rulesets[2]["rules"][0]["parameters"].update(
+                required_status_checks=[{"context": " "}]),
         }
         for index, label in enumerate(("no scope", "no pull request", "no checks ruleset")):
             cases[label] = (lambda i: lambda w: w.rulesets.pop(i))(index)
@@ -759,6 +889,9 @@ class SettingsProbeTests(ProbeTestCase):
         self.assert_cases("ruleset_applied", "UNKNOWN", {
             "list": fail_on(f"repos/{REPO}/rulesets"),
             "detail": fail_on(f"repos/{REPO}/rulesets/3"),
+            "installations": fail_on(f"orgs/{ORG}/installations"),
+            "app not found": lambda w: w.installations.clear(),
+            "no app id": lambda w: w.installations[0].pop("app_id"),
         })
 
     def test_app_installation_order(self):
@@ -782,14 +915,23 @@ class SettingsProbeTests(ProbeTestCase):
             "all repositories without ruleset": install_everywhere,
         })
 
+    def test_applied_ruleset_is_denied_without_reading_repositories(self):
+        self.assert_verdict("app_installed_after_ruleset", "DENIED",
+                            fail_on("user/installations/9/repositories"))
+        self.assertFalse([c for c in self.world.calls if any("user/installations" in a for a in c)])
+
     def test_app_installation_without_proof_is_unknown(self):
         def unreadable_ruleset(world):
             world.installed.append(REPO)
             fail_on(f"repos/{REPO}/rulesets")(world)
 
+        def unreadable_repositories(world):
+            world.rulesets.clear()
+            fail_on("user/installations/9/repositories")(world)
+
         self.assert_cases("app_installed_after_ruleset", "UNKNOWN", {
             "installations": fail_on(f"orgs/{ORG}/installations"),
-            "repositories": fail_on("user/installations/9/repositories"),
+            "repositories": unreadable_repositories,
             "app not found": lambda w: w.installations.clear(),
             "ruleset unreadable": unreadable_ruleset,
         })
@@ -806,7 +948,19 @@ class SettingsProbeTests(ProbeTestCase):
             "deploy.py on main": lambda w: w.main_files.__setitem__(
                 "tools/deployment/deploy.py", "TOKEN = '%s'\n" % SENTINEL),
         })
+        cases.update({
+            "capitalised": workflow("    environment: Production"),
+            "quoted upper case": workflow("    environment: 'PRODUCTION'"),
+            "expression": workflow(
+                "    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'candidate' }}"),
+            "expression in name": workflow(
+                "    environment:\n      name: ${{ inputs.live && 'Production' || 'candidate' }}"),
+        })
         self.assert_cases("transition_diff_matches", "ALLOWED", cases)
+
+    def test_other_environment_is_not_rejected(self):
+        self.assert_verdict("transition_diff_matches", "DENIED", lambda w: w.workflows.__setitem__(
+            "ci-cd.yml", CLEAN_WORKFLOW + "    environment: candidate\n"))
 
     def test_transition_read_failures_are_unknown(self):
         self.assert_cases("transition_diff_matches", "UNKNOWN", {
